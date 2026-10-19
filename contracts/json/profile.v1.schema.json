@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "provider": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "type": "string",
+          "const": "openrouter"
+        },
+        "base_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "api_key_env": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        }
+      },
+      "required": [
+        "adapter",
+        "base_url",
+        "api_key_env"
+      ],
+      "additionalProperties": false
+    },
+    "model": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[^\\s/]+\\/[^\\s]+$"
+        },
+        "thinking": {
+          "type": "string",
+          "enum": [
+            "standard",
+            "off"
+          ]
+        },
+        "thinking_effort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tokenizer_factor": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 1.25
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "thinking",
+        "tokenizer_factor"
+      ],
+      "additionalProperties": false
+    },
+    "experiment": {
+      "type": "object",
+      "properties": {
+        "suite": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suite_lock": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runner_api": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "preset": {
+          "type": "string",
+          "enum": [
+            "screen",
+            "verify"
+          ]
+        },
+        "concurrency": {
+          "type": "number",
+          "const": 1
+        },
+        "verify_total_rounds": {
+          "type": "number",
+          "const": 3
+        },
+        "verify_reuse_screen": {
+          "type": "boolean",
+          "const": true
+        },
+        "active_deadline_screen_minutes": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "active_deadline_total_minutes": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "suite",
+        "suite_lock",
+        "runner_api",
+        "preset",
+        "concurrency",
+        "verify_total_rounds",
+        "verify_reuse_screen",
+        "active_deadline_screen_minutes",
+        "active_deadline_total_minutes"
+      ],
+      "additionalProperties": false
+    },
+    "evaluation": {
+      "type": "object",
+      "properties": {
+        "judge_pair": {
+          "type": "string",
+          "minLength": 1
+        },
+        "weights": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "const": 0.5
+            },
+            {
+              "type": "number",
+              "const": 0.5
+            }
+          ],
+          "items": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "apply_same_pair_to_all_candidates": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "judge_pair",
+        "weights",
+        "apply_same_pair_to_all_candidates"
+      ],
+      "additionalProperties": false
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string",
+          "const": "EUR"
+        },
+        "target_total": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_total": {
+          "type": "number",
+          "minimum": 0
+        },
+        "candidate_max": {
+          "type": "number",
+          "minimum": 0
+        },
+        "judge_max": {
+          "type": "number",
+          "minimum": 0
+        },
+        "setup_max": {
+          "type": "number",
+          "minimum": 0
+        },
+        "reserve": {
+          "type": "number",
+          "minimum": 0
+        },
+        "screen_plan_basis": {
+          "type": "string",
+          "const": "worst_case_envelope"
+        },
+        "verify_plan_basis": {
+          "type": "string",
+          "const": "measured_screen_plus_remaining_forecast"
+        },
+        "verify_remaining_safety_factor": {
+          "type": "number",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "currency",
+        "target_total",
+        "max_total",
+        "candidate_max",
+        "judge_max",
+        "setup_max",
+        "reserve",
+        "screen_plan_basis",
+        "verify_plan_basis",
+        "verify_remaining_safety_factor"
+      ],
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "formats": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "json",
+              "csv",
+              "markdown",
+              "svg",
+              "png",
+              "html"
+            ]
+          }
+        },
+        "optional_formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "pdf",
+              "outlined_svg"
+            ]
+          }
+        },
+        "generate_automatically": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "formats",
+        "optional_formats",
+        "generate_automatically"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "profile_id",
+    "provider",
+    "model",
+    "experiment",
+    "evaluation",
+    "budget",
+    "report"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+# Laufdaten und Kostenbücher bleiben lokal
+runs/
+*.sqlite
+*.sqlite-journal
+# Keine Schlüssel im Repo
+.env
+.env.*

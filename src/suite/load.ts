@@ -1,0 +1,95 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { RUNNER_API_MAJOR, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
+import { formatIssues } from "../util/zod-issues.ts";
+import { packageSha256, sha256File } from "./package-hash.ts";
+
+export const MANIFEST_FILE = "manifest.json";
+
+export class SuiteContractError extends Error {
+  constructor(readonly issues: string[]) {
+    super(`Suite nicht ladbar:\n- ${issues.join("\n- ")}`);
+    this.name = "SuiteContractError";
+  }
+}
+
+export type SuiteProvenance =
+  | { mode: "locked"; release: string; commit: string }
+  // Lokaler Entwicklungsstand: im Ergebnis immer als unveröffentlicht kennzeichnen (Konzept 3.2)
+  | { mode: "dev_unreleased"; path: string };
+
+export interface LoadedSuite {
+  manifest: SuiteManifest;
+  packageSha256: string;
+  provenance: SuiteProvenance;
+}
+
+export interface LoadSuiteOptions {
+  dir: string;
+  /** Gesperrter Stand. Ohne Lock nur mit ausdrücklichem devMode. */
+  lock?: SuiteLock;
+  devMode?: boolean;
+}
+
+export async function readSuiteLock(path: string): Promise<SuiteLock> {
+  const parsed = SuiteLock.safeParse(JSON.parse(await readFile(path, "utf8")));
+  if (!parsed.success) throw new SuiteContractError(formatIssues("Lockfile", parsed.error));
+  return parsed.data;
+}
+
+/**
+ * Lädt und prüft eine Suite, bevor irgendein kostenpflichtiger Aufruf stattfindet
+ * (Abnahmetests 41 und 42). Wirft bei jeder Abweichung.
+ */
+export async function loadSuite(opts: LoadSuiteOptions): Promise<LoadedSuite> {
+  const { dir, lock, devMode = false } = opts;
+  if (!lock && !devMode) {
+    throw new SuiteContractError(["kein Lockfile angegeben; ungesperrte Suite nur im Entwicklungsmodus"]);
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(join(dir, MANIFEST_FILE), "utf8"));
+  } catch (e) {
+    throw new SuiteContractError([`${MANIFEST_FILE} nicht lesbar: ${(e as Error).message}`]);
+  }
+  const parsed = SuiteManifest.safeParse(raw);
+  if (!parsed.success) throw new SuiteContractError(formatIssues("Manifest", parsed.error));
+  const manifest = parsed.data;
+
+  const issues: string[] = [];
+  if (manifest.runner_api !== RUNNER_API_MAJOR) {
+    issues.push(`Suite verlangt Runner-Schnittstelle ${manifest.runner_api}, dieser Runner bietet ${RUNNER_API_MAJOR}`);
+  }
+
+  for (const task of manifest.tasks) {
+    for (const ref of [task.briefing, task.rubric, ...task.inputs]) {
+      let actual: string;
+      try {
+        actual = await sha256File(join(dir, ref.path));
+      } catch {
+        issues.push(`${task.task_id}: Datei fehlt: ${ref.path}`);
+        continue;
+      }
+      if (actual !== ref.sha256) issues.push(`${task.task_id}: Prüfsumme weicht ab: ${ref.path}`);
+    }
+  }
+
+  const pkgHash = await packageSha256(dir);
+  if (lock) {
+    if (lock.suite_id !== manifest.suite_id) {
+      issues.push(`Lockfile gehört zu Suite ${lock.suite_id}, Manifest ist ${manifest.suite_id}`);
+    }
+    if (lock.package_sha256 !== pkgHash) {
+      issues.push("Paketprüfsumme weicht vom Lockfile ab; Suite wurde verändert oder ist ein anderer Stand");
+    }
+  }
+
+  if (issues.length > 0) throw new SuiteContractError(issues);
+
+  return {
+    manifest,
+    packageSha256: pkgHash,
+    provenance: lock ? { mode: "locked", release: lock.release, commit: lock.commit } : { mode: "dev_unreleased", path: dir },
+  };
+}

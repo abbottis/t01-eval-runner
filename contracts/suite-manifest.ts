@@ -1,0 +1,64 @@
+import { z } from "zod";
+import { RelPath, Sha256, TaskId } from "./common.ts";
+
+/**
+ * Suite-Manifest v1 (Konzept 12.3): Das einzige, was der Runner aus der Suite liest.
+ * Aufgaben, Prompts und Rubriken liegen nur in der Suite; hier stehen Pfade und Prüfsummen.
+ */
+
+export const FileRef = z.object({
+  path: RelPath,
+  sha256: Sha256,
+});
+
+export const TaskLimits = z.object({
+  max_minutes: z.number().positive(),
+  // Modellaufrufe inklusive Retries; Toolausführungen zählen nicht (Konzept 7.2)
+  max_requests: z.number().int().positive(),
+  // Summe aller übertragenen Inputs eines Trials
+  max_input_tokens: z.number().int().positive(),
+  // Summe aller Outputs eines Trials einschließlich Reasoning
+  max_output_tokens: z.number().int().positive(),
+});
+
+export const GraderRef = z.object({
+  kind: z.enum(["deterministic", "judge"]),
+  entrypoint: RelPath,
+});
+
+export const TaskEntry = z.object({
+  task_id: TaskId,
+  title: z.string().min(1),
+  // Berichtsbereiche: A1–A4 Wissens-/Geschäftsarbeit, A5–A7 Technik/Automation
+  area: z.enum(["knowledge_work", "technical"]),
+  runtime: z.enum(["n8n", "pi", "pi_container", "pi_n8n"]),
+  briefing: FileRef,
+  inputs: z.array(FileRef),
+  rubric: FileRef,
+  graders: z.array(GraderRef).min(1),
+  limits: TaskLimits,
+});
+
+export const SuiteManifest = z
+  .object({
+    manifest_version: z.literal(1),
+    suite_id: z.string().min(1),
+    suite_version: z.string().min(1),
+    // Benötigte Hauptversion der Runner-Schnittstelle
+    runner_api: z.number().int().positive(),
+    // Mindestens eine tatsächlich geprüfte Runner-Version (Konzept 12.3)
+    tested_runner_versions: z.array(z.string().min(1)),
+    tasks: z.array(TaskEntry).min(1),
+  })
+  .superRefine((m, ctx) => {
+    const seen = new Set<string>();
+    for (const t of m.tasks) {
+      if (seen.has(t.task_id)) {
+        ctx.addIssue({ code: "custom", message: `Task-ID doppelt: ${t.task_id}`, path: ["tasks"] });
+      }
+      seen.add(t.task_id);
+    }
+  });
+
+export type SuiteManifest = z.infer<typeof SuiteManifest>;
+export type TaskEntry = z.infer<typeof TaskEntry>;
