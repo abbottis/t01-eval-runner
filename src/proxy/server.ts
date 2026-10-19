@@ -1,0 +1,255 @@
+import { randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { RoutePrice } from "../../contracts/index.ts";
+import { DuplicateGenerationError, type Ledger } from "../accounting/ledger.ts";
+import { estimateInputTokens } from "../accounting/tokenizer.ts";
+import { normalizeOpenRouterUsage, reservationNano, settledCost } from "../accounting/usage.ts";
+import { filterChatBody } from "./params.ts";
+
+/**
+ * Lokaler OpenAI-kompatibler Proxy (Konzept 2.1). Einziger Modellzugang für Pi, n8n und Judges.
+ * Läuft im Prozess der Teststeuerung; nur er kennt den echten Providerschlüssel.
+ */
+
+export interface ProxyOptions {
+  ledger: Ledger;
+  upstream: {
+    /** z. B. https://openrouter.ai/api/v1 */
+    baseUrl: string;
+    apiKey: string;
+    /** Nur für Tests: eigene fetch-Implementierung. */
+    fetchImpl?: typeof fetch;
+  };
+  price: RoutePrice;
+  tokenizerFactor: number;
+  host?: string;
+  now?: () => number;
+}
+
+/** Header, mit dem n8n die Stufe innerhalb eines Trials benennt (A1). Ändert weder Trial noch Budget. */
+export const STAGE_HEADER = "x-t01-stage-id";
+
+export class ModelProxy {
+  private server: Server | null = null;
+  private readonly credentials = new Map<string, string>(); // token → trial_id
+  private readonly now: () => number;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(private readonly opts: ProxyOptions) {
+    this.now = opts.now ?? Date.now;
+    this.fetchImpl = opts.upstream.fetchImpl ?? fetch;
+  }
+
+  /** Lokale Zugangsdaten für genau einen registrierten Trial (Konzept 2.1: Bindung an Trial und Rolle). */
+  issueCredential(trialId: string): string {
+    if (!this.opts.ledger.getTrial(trialId)) throw new Error(`Trial ${trialId} ist nicht registriert`);
+    const token = `t01-local-${randomBytes(24).toString("hex")}`;
+    this.credentials.set(token, trialId);
+    return token;
+  }
+
+  revokeCredential(token: string): void {
+    this.credentials.delete(token);
+  }
+
+  async listen(port = 0): Promise<string> {
+    this.server = createServer((req, res) => {
+      this.handle(req, res).catch((e) => {
+        if (!res.headersSent) sendError(res, 500, "proxy_error", (e as Error).message);
+        else res.end();
+      });
+    });
+    await new Promise<void>((resolve) => this.server!.listen(port, this.opts.host ?? "127.0.0.1", resolve));
+    const { port: p } = this.server.address() as AddressInfo;
+    return `http://${this.opts.host ?? "127.0.0.1"}:${p}/v1`;
+  }
+
+  async close(): Promise<void> {
+    if (!this.server) return;
+    this.server.closeAllConnections();
+    await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+    this.server = null;
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST" || !req.url?.endsWith("/chat/completions")) {
+      return sendError(res, 404, "not_found", "Nur POST …/chat/completions wird angeboten");
+    }
+    const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+    const trialId = this.credentials.get(token);
+    if (!trialId) return sendError(res, 401, "invalid_credential", "Unbekannte lokale Zugangsdaten");
+    const trial = this.opts.ledger.getTrial(trialId)!;
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(await readBody(req));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("kein Objekt");
+    } catch (e) {
+      return sendError(res, 400, "invalid_json", (e as Error).message);
+    }
+
+    const { body, dropped, requestedMaxTokens } = filterChatBody(parsed);
+    const stream = body.stream === true;
+
+    // max_tokens durchsetzen: höchstens der verbleibende Outputrahmen des Trials (Konzept 7.4 Punkt 3)
+    const remainingOut = this.opts.ledger.remainingOutputTokens(trialId);
+    const maxTokens = Math.min(requestedMaxTokens ?? remainingOut, remainingOut);
+    if (maxTokens <= 0) {
+      return sendError(res, 429, "output_limit", "Outputrahmen des Trials ist ausgeschöpft");
+    }
+    if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
+
+    const estInput = estimateInputTokens(body, this.opts.tokenizerFactor);
+    const stageHeader = req.headers[STAGE_HEADER];
+    const reservation = this.opts.ledger.reserve({
+      trial_id: trialId,
+      stage_id: typeof stageHeader === "string" ? stageHeader : null,
+      est_input_tokens: estInput,
+      max_output_tokens: maxTokens,
+      reserved_nano: reservationNano(estInput, maxTokens, this.opts.price),
+      now_ms: this.now(),
+      dropped_params: dropped,
+    });
+    if (!reservation.ok) {
+      const status = reservation.code.startsWith("budget") ? 402 : 429;
+      return sendError(res, status, reservation.code, reservation.message);
+    }
+    const requestId = reservation.request_id;
+
+    const upstreamBody = {
+      ...body,
+      model: trial.model,
+      max_tokens: maxTokens,
+      ...(stream ? { stream_options: { ...(body.stream_options as object | undefined), include_usage: true } } : {}),
+      usage: { include: true },
+    };
+
+    const controller = new AbortController();
+    const deadlineTimer = setTimeout(() => controller.abort(new Error("Trial-Deadline erreicht")), Math.max(0, trial.deadline_ms - this.now()));
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort(new Error("Client hat die Verbindung getrennt"));
+    });
+
+    let upstream: Response;
+    try {
+      upstream = await this.fetchImpl(`${this.opts.upstream.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${this.opts.upstream.apiKey}` },
+        body: JSON.stringify(upstreamBody),
+        signal: controller.signal,
+      });
+    } catch (e) {
+      clearTimeout(deadlineTimer);
+      // Ob der Provider bereits rechnet, ist unbekannt: Reservierung bleibt offen, nicht null
+      this.opts.ledger.markPending(requestId, { generation_id: null, error: `Transportfehler: ${(e as Error).message}`, now_ms: this.now() });
+      return sendError(res, 502, "upstream_unreachable", (e as Error).message);
+    }
+
+    try {
+      if (stream && upstream.ok && upstream.body) await this.relayStream(requestId, upstream, res);
+      else await this.relayJson(requestId, upstream, res);
+    } finally {
+      clearTimeout(deadlineTimer);
+    }
+  }
+
+  private async relayJson(requestId: string, upstream: Response, res: ServerResponse): Promise<void> {
+    const text = await upstream.text();
+    res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
+    res.end(text);
+    let json: any = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* Antwort ohne JSON: wie fehlende Usage behandeln */
+    }
+    this.book(requestId, typeof json?.id === "string" ? json.id : null, json?.usage, upstream.ok ? null : `HTTP ${upstream.status}`);
+  }
+
+  /**
+   * Leitet SSE unverändert weiter und liest dabei ID und Usage mit. Mehrfache Usage-Snapshots
+   * werden nicht addiert; maßgeblich ist der letzte (Abnahmetest 7).
+   */
+  private async relayStream(requestId: string, upstream: Response, res: ServerResponse): Promise<void> {
+    res.writeHead(upstream.status, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let generationId: string | null = null;
+    let lastUsage: unknown = null;
+    let sawDone = false;
+    let error: string | null = null;
+
+    const consumeLine = (line: string) => {
+      if (!line.startsWith("data:")) return; // SSE-Kommentare wie ": OPENROUTER PROCESSING"
+      const data = line.slice(5).trim();
+      if (data === "[DONE]") {
+        sawDone = true;
+        return;
+      }
+      try {
+        const chunk = JSON.parse(data);
+        if (typeof chunk.id === "string") generationId ??= chunk.id;
+        if (chunk.usage) lastUsage = chunk.usage;
+        if (chunk.error) error = `Streamfehler: ${JSON.stringify(chunk.error)}`;
+      } catch {
+        /* unvollständige oder fremde Zeile: weiterleiten, nicht auswerten */
+      }
+    };
+
+    try {
+      for await (const part of upstream.body as unknown as AsyncIterable<Uint8Array>) {
+        res.write(part);
+        buffer += decoder.decode(part, { stream: true });
+        let nl: number;
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          consumeLine(buffer.slice(0, nl).replace(/\r$/, ""));
+          buffer = buffer.slice(nl + 1);
+        }
+      }
+      if (buffer) consumeLine(buffer);
+    } catch (e) {
+      error = `Stream abgebrochen: ${(e as Error).message}`;
+    }
+    res.end();
+    if (!sawDone && !error) error = "Stream ohne Abschluss beendet";
+    this.book(requestId, generationId, lastUsage, lastUsage ? null : error);
+  }
+
+  private book(requestId: string, generationId: string | null, rawUsage: unknown, error: string | null): void {
+    const usage = normalizeOpenRouterUsage(rawUsage);
+    try {
+      if (usage) {
+        const cost = settledCost(usage, this.opts.price);
+        this.opts.ledger.settle(requestId, {
+          usage,
+          cost_nano: cost.nano,
+          cost_source: cost.source as "measured" | "calculated",
+          generation_id: generationId,
+          raw_usage: rawUsage,
+          now_ms: this.now(),
+        });
+      } else {
+        this.opts.ledger.markPending(requestId, { generation_id: generationId, error: error ?? "Antwort ohne Usage", now_ms: this.now() });
+      }
+    } catch (e) {
+      if (!(e instanceof DuplicateGenerationError)) throw e;
+      // Dieselbe Generation ist schon gebucht: diesen Request offen lassen statt doppelt zu buchen
+      this.opts.ledger.markPending(requestId, { generation_id: null, error: e.message, now_ms: this.now() });
+    }
+  }
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function sendError(res: ServerResponse, status: number, code: string, message: string): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify({ error: { code, message, source: "t01-proxy" } }));
+}
