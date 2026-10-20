@@ -8,4 +8,4 @@ Die Testsuite (Aufgaben, Quellen, Rubriken, Referenzen) liegt getrennt in `t01-p
 - Entwicklung: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - Beispielprofil: [`config/candidate-example.yaml`](config/candidate-example.yaml)
 
-**Stand:** Etappe A, Schritt 1. Es gibt noch keinen Proxy, keine Modellaufrufe und keine Messwerte.
+**Stand:** Etappe A, Schritt 2. Proxy, Budgetwächter und Kostenbuch sind gegen einen simulierten OpenRouter getestet. Es gab noch keinen echten Modellaufruf und es gibt keine Messwerte.

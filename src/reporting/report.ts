@@ -1,0 +1,193 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { FxRate, RoutePrice, TrialStatus } from "../../contracts/index.ts";
+import type { Ledger, RequestRow, Role } from "../accounting/ledger.ts";
+import { nanoToUsd, nanoUsdToEur } from "../accounting/money.ts";
+import type { SuiteProvenance } from "../suite/load.ts";
+
+/**
+ * Offline-Bericht aus dem Kostenbuch (Abnahmetests 9 und 16): liest nur lokale Rohdaten,
+ * ruft kein Modell und kein Netz auf. Dieselben Daten speisen JSON, CSV und Markdown.
+ * Unbekannte Werte bleiben `null`, nie 0.
+ */
+
+export interface RunManifest {
+  runner_version: string;
+  runner_commit: string;
+  suite: { suite_id: string; suite_version: string; package_sha256: string; provenance: SuiteProvenance };
+  profile_id: string;
+  model: string;
+  price: RoutePrice;
+  fx: FxRate;
+  generated_at: string;
+}
+
+export interface RoleBudget {
+  role: Role;
+  limit_usd: number;
+  settled_usd: number;
+  /** Reserviert oder offen (pending): zählt gegen das Budget, ist aber nicht abgerechnet. */
+  open_usd: number;
+  remaining_usd: number;
+}
+
+export interface TrialSummary {
+  trial_id: string;
+  task_id: string;
+  role: Role;
+  status: TrialStatus;
+  requests: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  reasoning_tokens: number | null;
+  cost_usd: number | null;
+  open_requests: number;
+  cost_sources: string[];
+}
+
+export interface ReportData {
+  manifest: RunManifest;
+  budget: {
+    currency_note: string;
+    eur_per_usd: number;
+    roles: RoleBudget[];
+    total: { limit_usd: number; settled_usd: number; open_usd: number; remaining_usd: number; settled_eur: number; open_eur: number };
+    stop_reason: string | null;
+  };
+  status_counts: Record<TrialStatus, number>;
+  trials: TrialSummary[];
+  requests: RequestRow[];
+}
+
+const sumOrNull = (vals: (number | null)[]): number | null => (vals.some((v) => v === null) ? null : vals.reduce<number>((a, b) => a + (b ?? 0), 0));
+
+export function buildReport(
+  ledger: Ledger,
+  experimentId: string,
+  manifest: RunManifest,
+  trialStatuses: Record<string, TrialStatus>,
+): ReportData {
+  const e = ledger.getExperiment(experimentId);
+  if (!e) throw new Error(`Experiment ${experimentId} nicht im Kostenbuch`);
+  const requests = ledger.listRequests(experimentId);
+  const trials = ledger.listTrials(experimentId);
+
+  const roles: RoleBudget[] = (["candidate", "judge", "setup"] as Role[]).map((role) => {
+    const rows = requests.filter((r) => r.role === role);
+    const settled = rows.filter((r) => r.status === "settled").reduce((s, r) => s + (r.cost_nano ?? 0), 0);
+    const open = rows.filter((r) => r.status !== "settled").reduce((s, r) => s + r.reserved_nano, 0);
+    const limit = { candidate: e.candidate_limit_nano, judge: e.judge_limit_nano, setup: e.setup_limit_nano }[role];
+    return { role, limit_usd: nanoToUsd(limit), settled_usd: nanoToUsd(settled), open_usd: nanoToUsd(open), remaining_usd: nanoToUsd(limit - settled - open) };
+  });
+  const settledAll = requests.filter((r) => r.status === "settled").reduce((s, r) => s + (r.cost_nano ?? 0), 0);
+  const openAll = requests.filter((r) => r.status !== "settled").reduce((s, r) => s + r.reserved_nano, 0);
+
+  const trialSummaries: TrialSummary[] = trials.map((t) => {
+    const rows = requests.filter((r) => r.trial_id === t.trial_id);
+    const settled = rows.filter((r) => r.status === "settled");
+    const open = rows.length - settled.length;
+    return {
+      trial_id: t.trial_id,
+      task_id: t.task_id,
+      role: t.role,
+      status: trialStatuses[t.trial_id] ?? "not_run",
+      requests: rows.length,
+      // Solange ein Request offen ist, ist die Summe unbekannt
+      input_tokens: open ? null : sumOrNull(settled.map((r) => r.input_tokens)),
+      output_tokens: open ? null : sumOrNull(settled.map((r) => r.output_tokens)),
+      reasoning_tokens: open ? null : sumOrNull(settled.map((r) => r.reasoning_tokens)),
+      cost_usd: open ? null : nanoToUsd(settled.reduce((s, r) => s + (r.cost_nano ?? 0), 0)),
+      open_requests: open,
+      cost_sources: [...new Set(rows.map((r) => r.cost_source))].sort(),
+    };
+  });
+
+  const status_counts = { passed: 0, failed: 0, limit_stopped: 0, infra_error: 0, not_run: 0 } as Record<TrialStatus, number>;
+  for (const t of trialSummaries) status_counts[t.status]++;
+
+  return {
+    manifest,
+    budget: {
+      currency_note: "Buchung in USD; EUR-Werte mit gespeichertem Kurs umgerechnet",
+      eur_per_usd: e.eur_per_usd,
+      roles,
+      total: {
+        limit_usd: nanoToUsd(e.total_limit_nano),
+        settled_usd: nanoToUsd(settledAll),
+        open_usd: nanoToUsd(openAll),
+        remaining_usd: nanoToUsd(e.total_limit_nano - settledAll - openAll),
+        settled_eur: nanoUsdToEur(settledAll, e.eur_per_usd),
+        open_eur: nanoUsdToEur(openAll, e.eur_per_usd),
+      },
+      stop_reason: e.halted_reason,
+    },
+    status_counts,
+    trials: trialSummaries,
+    requests,
+  };
+}
+
+const CSV_COLUMNS: (keyof RequestRow)[] = [
+  "request_id", "experiment_id", "run_id", "trial_id", "task_id", "stage_id", "role", "model", "status",
+  "est_input_tokens", "max_output_tokens", "reserved_nano", "generation_id", "input_tokens", "output_tokens",
+  "reasoning_tokens", "cached_input_tokens", "cost_nano", "cost_source", "input_underestimated", "error", "started_ms", "finished_ms",
+];
+
+function csvCell(v: unknown): string {
+  if (v === null || v === undefined) return "";
+  const s = String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export function renderRequestsCsv(data: ReportData): string {
+  const lines = [CSV_COLUMNS.join(",")];
+  for (const r of data.requests) lines.push(CSV_COLUMNS.map((c) => csvCell(r[c])).join(","));
+  return `${lines.join("\n")}\n`;
+}
+
+const fmt = (v: number | null, digits = 4) => (v === null ? "unbekannt" : v.toFixed(digits));
+const int = (v: number | null) => (v === null ? "unbekannt" : String(v));
+
+export function renderMarkdown(data: ReportData): string {
+  const m = data.manifest;
+  const b = data.budget;
+  const out: string[] = [];
+  out.push(`# Kostenbericht ${data.requests[0]?.experiment_id ?? ""}`.trim(), "");
+  out.push("## Stand", "");
+  out.push(`- Runner: ${m.runner_version} (${m.runner_commit})`);
+  const prov = m.suite.provenance.mode === "locked" ? `Release ${m.suite.provenance.release}, Commit ${m.suite.provenance.commit}` : "UNVERÖFFENTLICHTER Entwicklungsstand";
+  out.push(`- Suite: ${m.suite.suite_id} ${m.suite.suite_version}, ${prov}, Paket ${m.suite.package_sha256}`);
+  out.push(`- Profil: ${m.profile_id}, Modell ${m.model}`);
+  out.push(`- Tarif: ${m.price.input} / ${m.price.output} USD ${m.price.unit === "per_token" ? "pro Token" : "pro Million"} (Quelle: ${m.price.source}, ${m.price.retrieved_at})`);
+  out.push(`- Kurs: 1 USD = ${m.fx.eur_per_usd} EUR (Quelle: ${m.fx.source}, ${m.fx.retrieved_at})`, "");
+  out.push("## Budget (Betreiber)", "");
+  out.push("| Teilbudget | Grenze USD | abgerechnet USD | offen/reserviert USD | verbleibend USD |", "|---|---:|---:|---:|---:|");
+  for (const r of b.roles) out.push(`| ${r.role} | ${fmt(r.limit_usd)} | ${fmt(r.settled_usd)} | ${fmt(r.open_usd)} | ${fmt(r.remaining_usd)} |`);
+  out.push(`| **gesamt** | ${fmt(b.total.limit_usd)} | ${fmt(b.total.settled_usd)} | ${fmt(b.total.open_usd)} | ${fmt(b.total.remaining_usd)} |`, "");
+  out.push(`Abgerechnet ${b.total.settled_eur.toFixed(4)} EUR, offen ${b.total.open_eur.toFixed(4)} EUR. Stoppgrund: ${b.stop_reason ?? "keiner"}.`, "");
+  out.push("## Trials", "");
+  out.push(
+    `Status: ${Object.entries(data.status_counts).map(([k, v]) => `${k} ${v}`).join(", ")}`,
+    "",
+    "| Trial | Aufgabe | Rolle | Status | Requests | Input | Output | Reasoning | Kosten USD | offen | Kostenquelle |",
+    "|---|---|---|---|---:|---:|---:|---:|---:|---:|---|",
+  );
+  for (const t of data.trials) {
+    out.push(
+      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
+    );
+  }
+  out.push("");
+  return out.join("\n");
+}
+
+export async function writeReport(dir: string, data: ReportData): Promise<string[]> {
+  await mkdir(dir, { recursive: true });
+  const files: [string, string][] = [
+    ["report.json", `${JSON.stringify(data, null, 2)}\n`],
+    ["requests.csv", renderRequestsCsv(data)],
+    ["report.md", renderMarkdown(data)],
+  ];
+  for (const [name, content] of files) await writeFile(join(dir, name), content);
+  return files.map(([n]) => join(dir, n));
+}
