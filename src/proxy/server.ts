@@ -5,7 +5,7 @@ import type { RoutePrice } from "../../contracts/index.ts";
 import { DuplicateGenerationError, type Ledger } from "../accounting/ledger.ts";
 import { estimateInputTokens } from "../accounting/tokenizer.ts";
 import { normalizeOpenRouterUsage, reservationNano, settledCost } from "../accounting/usage.ts";
-import { filterChatBody } from "./params.ts";
+import { applyThinking, filterChatBody, type ThinkingPolicy } from "./params.ts";
 
 /**
  * Lokaler OpenAI-kompatibler Proxy (Konzept 2.1). Einziger Modellzugang für Pi, n8n und Judges.
@@ -23,6 +23,8 @@ export interface ProxyOptions {
   };
   price: RoutePrice;
   tokenizerFactor: number;
+  /** Thinking-Vorgabe aus dem Profil; Standard: Thinking wie von der Route vorgesehen, ohne festen Effort. */
+  thinking?: ThinkingPolicy;
   host?: string;
   now?: () => number;
 }
@@ -90,6 +92,7 @@ export class ModelProxy {
     }
 
     const { body, dropped, requestedMaxTokens } = filterChatBody(parsed);
+    applyThinking(body, parsed, this.opts.thinking ?? { mode: "standard" }, dropped);
     const stream = body.stream === true;
 
     // max_tokens durchsetzen: höchstens der verbleibende Outputrahmen des Trials (Konzept 7.4 Punkt 3)

@@ -10,11 +10,28 @@ export function countReferenceTokens(text: string): number {
 }
 
 /**
- * Geschätzter Input eines Requests: o200k_base über Nachrichten und Toolschemata als JSON,
- * multipliziert mit dem Profilfaktor. Die JSON-Syntax zählt mit; das macht die Schätzung
- * etwas größer, nie kleiner. Ergebnis ist eine Schätzung, keine garantierte Obergrenze.
+ * Fester Aufschlag in Referenztokens je Nachricht bzw. je Tooldefinition, vor dem Profilfaktor.
+ * Provider rendern Nachrichten und vor allem Toolschemata mit Chat-Templates (Rollenmarker,
+ * Beschreibungen, Schemaprosa), die o200k_base über das JSON nicht sieht (SPEC, offener Punkt 4).
+ *
+ * Kalibrierung an EINEM Messpunkt (A.4, 2026-10-20, minimax/minimax-m3.1-flash:free):
+ * erster Pi-Request mit 2 Nachrichten (System, Nutzer) und 4 Tools: o200k 717, nativ 1164.
+ * Ohne Aufschlag: 717 × 1,5 = 1076 < 1164 (Stopp). Nötig wären 776 Referenztokens (+59).
+ * Gewählt: 10 je Nachricht, 50 je Tool → (717 + 20 + 200) × 1,5 = 1406, rund 21 % über nativ.
+ * Mit weiteren Routen und Messungen nachkalibrieren; bis dahin vorläufig.
+ */
+export const INPUT_OVERHEAD_PER_MESSAGE = 10;
+export const INPUT_OVERHEAD_PER_TOOL = 50;
+
+/**
+ * Geschätzter Input eines Requests: o200k_base über Nachrichten und Toolschemata als JSON plus
+ * fester Aufschlag je Nachricht und Tool, multipliziert mit dem Profilfaktor. Ergebnis ist eine
+ * Schätzung, keine garantierte Obergrenze; liegt der native Wert darüber, stoppt der Proxy das Experiment.
  */
 export function estimateInputTokens(body: { messages?: unknown; tools?: unknown }, factor: number): number {
+  const messages = Array.isArray(body.messages) ? body.messages.length : 0;
+  const tools = Array.isArray(body.tools) ? body.tools.length : 0;
   const text = JSON.stringify({ messages: body.messages ?? [], tools: body.tools ?? [] });
-  return Math.ceil(countReferenceTokens(text) * factor);
+  const reference = countReferenceTokens(text) + messages * INPUT_OVERHEAD_PER_MESSAGE + tools * INPUT_OVERHEAD_PER_TOOL;
+  return Math.ceil(reference * factor);
 }

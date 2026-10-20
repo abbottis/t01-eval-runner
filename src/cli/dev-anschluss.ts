@@ -11,6 +11,7 @@ import { createPiTrialSession } from "../pi/trial-session.ts";
 import { ModelProxy } from "../proxy/server.ts";
 import { buildReport, writeReport } from "../reporting/report.ts";
 import { prepareTrialDir, TrialSandbox } from "../sandbox/trial-sandbox.ts";
+import { DEV_ANSCHLUSS_TASK } from "./dev-anschluss-task.ts";
 import { readProviderKey } from "./read-provider-key.ts";
 
 /**
@@ -37,12 +38,7 @@ const LIMITS = {
   retry: { maxRetries: 1, baseDelayMs: 2_000 },
 };
 
-const TASK = {
-  input: "3\n4\n5\n",
-  expected: "12",
-  system: "Du arbeitest in einem Arbeitsverzeichnis mit den Werkzeugen read, bash, edit und write. Arbeite knapp und genau.",
-  prompt: "In zahlen.txt stehen Zahlen, eine pro Zeile. Berechne ihre Summe mit einem Shell-Befehl und schreibe nur die Zahl in summe.txt. Antworte danach in einem Satz.",
-};
+const TASK = DEV_ANSCHLUSS_TASK;
 
 async function main(): Promise<number> {
   const { values } = parseArgs({ options: { "key-file": { type: "string" }, model: { type: "string" }, out: { type: "string" } } });
@@ -100,7 +96,8 @@ async function main(): Promise<number> {
 
   // 3. Schlüssel nur in die Proxy-Konfiguration
   const apiKey = await readProviderKey(resolve(values["key-file"]));
-  const proxy = new ModelProxy({ ledger, upstream: { baseUrl: OPENROUTER, apiKey }, price, tokenizerFactor: 1.5 });
+  // Profil: thinking standard ohne festen Effort; der Proxy übersetzt Pis reasoning_effort (SPEC 9)
+  const proxy = new ModelProxy({ ledger, upstream: { baseUrl: OPENROUTER, apiKey }, price, tokenizerFactor: 1.5, thinking: { mode: "standard" } });
   const proxyUrl = await proxy.listen();
   const token = proxy.issueCredential(trialId);
 
@@ -157,11 +154,25 @@ async function main(): Promise<number> {
   const abgleich = [];
   for (const row of ledger.listRequests(experimentId)) {
     let gen = null;
+    // Je Versuch HTTP-Status und Antwortform (nur Feldnamen, keine Werte) für die Fehlersuche (SPEC 10)
+    const attempts: Array<{ attempt: number; http_status: number | null; content_type: string | null; shape: unknown; error: string | null }> = [];
     if (row.generation_id) {
-      for (let attempt = 0; attempt < 4 && !gen; attempt++) {
-        if (attempt) await new Promise((r) => setTimeout(r, 3_000));
-        const r = await fetch(`${OPENROUTER}/generation?id=${encodeURIComponent(row.generation_id)}`, { headers: { authorization: `Bearer ${apiKey}` } });
-        if (r.ok) gen = normalizeOpenRouterGeneration(await r.json());
+      for (let attempt = 1; attempt <= 4 && !gen; attempt++) {
+        if (attempt > 1) await new Promise((r) => setTimeout(r, 3_000));
+        try {
+          const r = await fetch(`${OPENROUTER}/generation?id=${encodeURIComponent(row.generation_id)}`, { headers: { authorization: `Bearer ${apiKey}` } });
+          const text = await r.text();
+          let json: unknown = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            /* keine JSON-Antwort: Form bleibt null */
+          }
+          attempts.push({ attempt, http_status: r.status, content_type: r.headers.get("content-type"), shape: shapeOf(json), error: null });
+          if (r.ok) gen = normalizeOpenRouterGeneration(json);
+        } catch (e) {
+          attempts.push({ attempt, http_status: null, content_type: null, shape: null, error: (e as Error).name });
+        }
       }
     }
     const ledgerSide = { input_tokens: row.input_tokens, output_tokens: row.output_tokens, reasoning_tokens: row.reasoning_tokens, cost_usd: row.cost_nano === null ? null : nanoToUsd(row.cost_nano) };
@@ -171,6 +182,7 @@ async function main(): Promise<number> {
       status: row.status,
       ledger: ledgerSide,
       generation: gen,
+      attempts,
       tokens_match: gen ? gen.input_tokens === row.input_tokens && gen.output_tokens === row.output_tokens : null,
     });
   }
@@ -209,12 +221,21 @@ async function main(): Promise<number> {
     retries: events.retries,
     tool_calls: events.toolCalls,
     requests: report.requests.map((r) => ({ status: r.status, generation_id: r.generation_id, in: r.input_tokens, out: r.output_tokens, reasoning: r.reasoning_tokens, cost_usd: r.cost_nano === null ? null : nanoToUsd(r.cost_nano), cost_source: r.cost_source, dropped: r.dropped_params, error: r.error })),
-    abgleich: abgleich.map((a) => ({ generation_id: a.generation_id, tokens_match: a.tokens_match, generation: a.generation })),
+    abgleich: abgleich.map((a) => ({ generation_id: a.generation_id, tokens_match: a.tokens_match, http_status: a.attempts.map((x) => x.http_status), generation: a.generation })),
     budget_total: report.budget.total,
   };
   await writeFile(join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
   console.log(JSON.stringify(summary, null, 2));
   return status === "passed" ? 0 : 1;
+}
+
+/** Form einer JSON-Antwort: Feldnamen und Typen, keine Werte (eine Ebene unter `data`/`error`). */
+function shapeOf(v: unknown): unknown {
+  if (v === null || typeof v !== "object") return v === null ? null : typeof v;
+  if (Array.isArray(v)) return ["array"];
+  return Object.fromEntries(
+    Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, (k === "data" || k === "error") && x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).map(([k2, y]) => [k2, y === null ? "null" : typeof y])) : x === null ? "null" : typeof x]),
+  );
 }
 
 async function stop(outDir: string, reason: string): Promise<number> {

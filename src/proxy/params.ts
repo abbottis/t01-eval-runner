@@ -42,3 +42,31 @@ export function filterChatBody(input: Record<string, unknown>): FilteredBody {
   const requested = [input.max_tokens, input.max_completion_tokens].find((v) => typeof v === "number" && v > 0);
   return { body, dropped, requestedMaxTokens: (requested as number | undefined) ?? null };
 }
+
+/**
+ * Thinking-Vorgabe aus dem Modellprofil (contracts/profile.ts: `thinking`, `thinking_effort`).
+ * - `off`: Non-Thinking-Profil. Der Proxy sendet keine Reasoning-Felder des Clients weiter.
+ * - `standard`: Thinking wie von der Route vorgesehen. Ein expliziter Profil-Effort hat Vorrang;
+ *   sonst wird `reasoning_effort` des Clients (OpenAI-Stil, z. B. von Pi) auf OpenRouters
+ *   `reasoning.effort` übersetzt (SPEC, offener Punkt 9).
+ */
+export interface ThinkingPolicy {
+  mode: "standard" | "off";
+  effort?: string;
+}
+
+export function applyThinking(body: Record<string, unknown>, input: Record<string, unknown>, policy: ThinkingPolicy, notes: string[]): void {
+  const clientEffort = typeof input.reasoning_effort === "string" ? input.reasoning_effort : undefined;
+  if (policy.mode === "off") {
+    if ("reasoning" in body) {
+      delete body.reasoning;
+      notes.push("reasoning (thinking off)");
+    }
+    return;
+  }
+  const effort = policy.effort ?? clientEffort;
+  if (effort === undefined) return;
+  const existing = typeof body.reasoning === "object" && body.reasoning !== null ? (body.reasoning as Record<string, unknown>) : {};
+  body.reasoning = { ...existing, effort };
+  notes.push(policy.effort !== undefined ? "reasoning.effort (Profil)" : "reasoning_effort→reasoning.effort");
+}
