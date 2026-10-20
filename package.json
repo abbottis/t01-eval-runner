@@ -11,10 +11,12 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:mac": "scripts/check-mac.sh && vitest run --config vitest.mac.config.ts",
     "contracts:export": "tsx src/cli/export-contracts.ts",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.3.0",
     "js-tiktoken": "1.0.21",
     "yaml": "2.9.1",
     "zod": "4.6.7"

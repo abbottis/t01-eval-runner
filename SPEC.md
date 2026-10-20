@@ -17,7 +17,7 @@ Maßgeblich ist `t01-praxis-eval-konzept-v1.4.md` (Hauptteil). Dieses Dokument o
 |---|---|---|---|
 | A.1 | Cloud | Gerüst, Verträge (`contracts/`), Lade- und Prüflogik für Suite, Lockfile, Profil | umgesetzt, Tests grün |
 | A.2 | Cloud | Proxy, Budgetwächter, Kostenbuch (`node:sqlite`), OpenRouter-Adapter gegen simulierten Provider, Offline-Bericht | umgesetzt, Tests grün (nur simuliert) |
-| A.3 | MacBook | Setup-Skript, Container-Netzisolation, Pi-SDK (gepinnt) über den Proxy, weiterhin simuliert | offen |
+| A.3 | MacBook | Setup-Skript, Container-Netzisolation, Pi-SDK (gepinnt) über den Proxy, weiterhin simuliert | umgesetzt, Tests grün (nur simuliert; `npm run test:mac` mit OrbStack) |
 | A.4 | MacBook | Echte Anschlussprüfung mit begrenztem Key, Entwicklungsbudget höchstens 2 EUR, nur nach ausdrücklicher Freigabe | offen |
 
 ## Abnahmetests (Konzept 14.2) → Nachweis
@@ -49,8 +49,8 @@ Status: `offen` · `teilweise` (Teilaspekt automatisch geprüft) · `erfüllt` (
 | 21 | Zwei Berichtsbereiche, kein Gesamtsieger | C | offen | |
 | 22 | Gute/falsche Referenzartefakte korrekt unterschieden | C | offen | |
 | 23 | Diagramme = Datensatz, fehlend ≠ null | C | offen | |
-| 24 | Direkter Provideraufruf aus Arbeitsumgebung schlägt fehl | A (Mac) | offen | |
-| 25 | Pi-Retries/Kompaktierung als eigene Kostenbuchzeilen | A (Mac) | offen | |
+| 24 | Direkter Provideraufruf aus Arbeitsumgebung schlägt fehl | A (Mac) | teilweise | `tests/acc-24-network-isolation.mac.test.ts` (Pi-Arbeitscontainer: openrouter.ai per Name und eine IP nicht erreichbar, simulierter Provider auf dem Host nicht direkt erreichbar; Proxy über die Weiterleitung erreichbar, ohne Trial-Token abgelehnt). n8n-Umgebung (A1, A7) folgt in Etappe B. |
+| 25 | Pi-Retries/Kompaktierung als eigene Kostenbuchzeilen | A (Mac) | erfüllt | `tests/acc-25-pi-retries.test.ts` (Pi 1.3.0 gegen simulierten Provider: 503 und Retry als zwei Zeilen, Retry über dem Requestlimit erreicht den Provider nicht, keine HTTP-Retries in pi-ai, Kompaktierungsaufruf als eigene Zeile). Automatische Kompaktierung ist abgeschaltet; geprüft ist der ausdrücklich ausgelöste Aufruf. Siehe offener Punkt 6. |
 | 26 | Abgebrochener Stream ohne Usage bleibt `pending`, Nachführung | A | erfüllt | `tests/acc-proxy.test.ts` (pending, Nachführung über Generation-Endpoint, begrenzte Versuche, ohne ID offen) |
 | 27 | Native Inputusage gegen Reservierung geprüft | A | erfüllt | `tests/acc-proxy.test.ts` (Unterschätzung stoppt das Experiment vor weiteren Calls). Siehe offener Punkt 4. |
 | 28 | A7-Validatoraufrufe protokolliert, max. 5 | C | offen | |
@@ -61,7 +61,7 @@ Status: `offen` · `teilweise` (Teilaspekt automatisch geprüft) · `erfüllt` (
 | 33 | Referenzrenderer, lesbare PNGs | C | offen | |
 | 34 | `report.html` offline vollständig | C | offen | |
 | 35 | Deterministisches Rendern | C | offen | |
-| 36 | A2–A7 können Referenzen/Runnerzugänge nicht lesen; Agent kann Trialzuordnung nicht wechseln | A (Mac) | teilweise | `tests/acc-proxy.test.ts` (Modell aus dem Request wird ignoriert; Zugangsdaten an Trial gebunden). Dateisystem-Isolation folgt in A.3. |
+| 36 | A2–A7 können Referenzen/Runnerzugänge nicht lesen; Agent kann Trialzuordnung nicht wechseln | A (Mac) | teilweise | `tests/acc-proxy.test.ts` (Modell aus dem Request wird ignoriert; Zugangsdaten an Trial gebunden), `tests/acc-36-filesystem-isolation.mac.test.ts` (nur eigenes Trial-Verzeichnis gemountet, kein Docker-Socket; Kostenbuch, Runner-Repo, Host-Pfade und anderes Trial nicht lesbar; keine Schlüssel in der Umgebung; nicht-root, keine Capabilities, read-only rootfs; Aufräumen), `tests/pi-container.mac.test.ts` (Pi-read-Tool erreicht das Kostenbuch nicht). Mit echten Aufgaben und Referenzen aus der Suite (A2–A7) und für n8n (A7) erneut nachzuweisen. |
 | 37 | Thinking-Toolzyklus bewahrt Reasoning-Metadaten | A (A.4) | offen | |
 | 38 | Jede Providerrequest-ID genau einmal; kein automatisches Erneuern | A | erfüllt | `tests/acc-proxy.test.ts` (Generation-ID über zwei Prozesse nur einmal; Experiment nicht neu budgetierbar) |
 | 39 | Offene Judgeurteile sichtbar, keine endgültige Quote | C | offen | |
@@ -81,6 +81,8 @@ Status: `offen` · `teilweise` (Teilaspekt automatisch geprüft) · `erfüllt` (
 - **Reservierung:** Input = o200k_base über `{messages, tools}` als JSON × Tokenizerfaktor, zum teuersten Inputtarif (Input, Cache-Lesen, Cache-Schreiben); Output = gesendetes `max_tokens`; plus Requestgebühr. Fehlt `max_tokens` oder ist es größer als der Rest des Trials, setzt der Proxy den Rest des Trials.
 - **Was gegen Budget und Limits zählt:** abgerechnete Kosten, sonst der reservierte Betrag. `pending` bleibt reserviert, bis eine Schlussabrechnung vorliegt. Abgelehnte Requests erreichen den Provider nicht und erzeugen keine Kostenbuchzeile.
 - **Proxy-eigene Felder:** `model`, `models`, `provider`, `route`, `transforms`, `usage`, `user`, `max_completion_tokens` werden nie vom Client übernommen. Unbekannte Felder werden entfernt und im Kostenbuch vermerkt.
+- **Arbeitsumgebung (A.3):** je Trial ein Container in einem internen Docker-Netz (`--internal`) plus Weiterleitungs-Container (`alpine/socat`, per Digest gepinnt), der nur zu `host.docker.internal:<Proxyport>` weiterleitet; im Container erreichbar als `http://proxy:8080/v1` (`T01_PROXY_URL`). Mount nur des Trial-Verzeichnisses unter `/work`; uid 1000, read-only rootfs, tmpfs `/tmp`, `--cap-drop ALL`, `no-new-privileges`, Limits für Prozesse, Speicher und CPU. Alle Ressourcen tragen das Label `t01.sandbox` und den Präfix `t01-`. Implementierung: `src/sandbox/`. Images: `src/sandbox/images.ts`.
+- **Pi (A.3):** `@earendil-works/pi-coding-agent` 1.3.0 (Nachfolger von `@mariozechner/pi-coding-agent`, dort 8 bekannte hohe Schwachstellen), exakt gepinnt. Session, Einstellungen, Zugangsdaten und Modellkatalog nur im Speicher; eigener ResourceLoader ohne Extensions (damit kein MCP/Codemode), Skills, Prompt-Templates und Kontextdateien; Tools nur `read`, `bash`, `edit`, `write`, ausgeführt per `docker exec` im Arbeitscontainer. Modell ist ein Custom Provider mit Base-URL des lokalen Proxys und Trial-Token. Kompaktierung aus, HTTP-Retries in pi-ai aus, Session-Retries begrenzt (Standard 1), Installationstelemetrie aus. Implementierung: `src/pi/trial-session.ts`.
 - **Presets:** Das Profil enthält vorerst Experiment- und Budgetwerte wie im Konzeptbeispiel 3.3. Laut Konzept 12.2 gehören Aufgabenhüllen und Presets in die Suite; die Zusammenführung folgt, sobald das Suite-Repo existiert.
 
 ## Offene Punkte
@@ -90,3 +92,6 @@ Status: `offen` · `teilweise` (Teilaspekt automatisch geprüft) · `erfüllt` (
 3. **Suite-Repo** `t01-praxis-eval` existiert noch nicht; wird in einem eigenen Thread angelegt, wenn Etappe B ansteht.
 4. **Inputschätzung bei sehr kleinen Requests:** Die Regel aus Konzept 7.4 Punkt 5 stoppt das Experiment, sobald der native Input über der Schätzung liegt. Provider zählen pro Nachricht Formatierungstokens hinzu, die o200k_base über das JSON nicht sieht; bei sehr kurzen Prompts kann der Faktor 1,5 deshalb zu knapp sein. Das wird in A.4 mit echten Antworten geprüft, bevor der Faktor festgelegt wird.
 5. **Begrenzung von Output plus Reasoning** über `max_tokens` ist für jede Route erst mit echter Antwort nachweisbar (Konzept 3.1, Abnahmetest 37). Bis dahin gilt sie als unbelegt.
+6. **Offener 5xx-Request und Retry (entschieden 2026-10-20, Tobias):** Ein Fehlerstatus des Providers ohne Usage bleibt nach Konzeptregel `pending` und behält seine volle Reservierung (auch Output = gesendetes `max_tokens`). Die Proxy-Regel bleibt unverändert. Stattdessen liegt Pis `maxTokens` je Request unter dem Outputrahmen des Trials, sodass ein Retry hineinpasst (Tests: 2000 bei 16 000). Noch umzusetzen: den Wert je Request im Profil festlegen statt nur im Test.
+7. **Pi-Tools, Reste auf dem Host:** Das bash-Tool legt bei abgeschnittener Ausgabe die vollständige Ausgabe in einer temporären Datei auf dem Host ab und nennt deren Pfad dem Modell (lesen kann es sie aus dem Container nicht). Das read-Tool prüft vor dem Lesen Pfadvarianten (Unicode, Anführungszeichen) per Dateizugriff auf dem Host; gelesen wird immer im Container. Beides ist Pi-intern und nicht konfigurierbar; vor Etappe B bewerten.
+8. **Container-Laufzeit:** Nachgewiesen mit OrbStack (Docker 29.8.2). Die Weiterleitung nutzt `host.docker.internal` mit `host-gateway`; der Proxy lauscht auf `127.0.0.1`. Docker Desktop und Colima sind nicht geprüft.
