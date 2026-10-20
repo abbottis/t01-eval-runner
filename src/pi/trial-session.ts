@@ -36,6 +36,21 @@ export const PI_MODEL_ID = "trial-model";
 /** Die vier Tools, die Pi im Trial erhält. Grep/Find/Ls würden lokal laufen und sind deshalb nicht dabei. */
 export const PI_TOOLS = ["read", "bash", "edit", "write"] as const;
 
+/**
+ * Standardanteil des Trial-Outputrahmens, den Pi je Request höchstens anfragt (SPEC, offener Punkt 6, Variante a).
+ * Ein Request ohne Usage (z. B. 5xx) bleibt reserviert; der Rest muss für einen Retry reichen.
+ */
+export const PI_MAX_TOKENS_SHARE = 0.25;
+
+/** Höchstwert für `max_tokens` je Pi-Request: explizit gesetzt oder Standardanteil, immer unter dem Trialrahmen. */
+export function piMaxTokensPerRequest(trialMaxOutputTokens: number, requested?: number): number {
+  const value = requested ?? Math.floor(trialMaxOutputTokens * PI_MAX_TOKENS_SHARE);
+  if (!Number.isInteger(value) || value <= 0 || value >= trialMaxOutputTokens) {
+    throw new Error(`Pi: max_tokens je Request (${value}) muss kleiner als der Outputrahmen des Trials (${trialMaxOutputTokens}) sein`);
+  }
+  return value;
+}
+
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
 export interface PiTrialOptions {
@@ -45,7 +60,12 @@ export interface PiTrialOptions {
   token: string;
   executor: WorkspaceExecutor;
   systemPrompt: string;
-  /** Kennwerte des Modellprofils; steuern Pis Kontextberechnung, nicht die Abrechnung. */
+  /** Outputrahmen des Trials (Kostenbuch `max_output_tokens`); Pi fragt je Request weniger an. */
+  trialMaxOutputTokens: number;
+  /**
+   * Kennwerte des Modellprofils; steuern Pis Kontextberechnung, nicht die Abrechnung.
+   * maxTokens: Höchstwert je Request, muss unter trialMaxOutputTokens liegen (Standard: PI_MAX_TOKENS_SHARE).
+   */
   model?: { contextWindow?: number; maxTokens?: number; reasoning?: boolean };
   /** Thinking ist Standard (Konzept); Non-Thinking ist ein eigenes Profil mit "off". */
   thinkingLevel?: ThinkingLevel;
@@ -59,6 +79,8 @@ export interface PiTrialSession {
 }
 
 export async function createPiTrialSession(opts: PiTrialOptions): Promise<PiTrialSession> {
+  // Vor allem anderen prüfen: ein zu großer Wert soll stoppen, bevor ein Request entsteht
+  const maxTokens = piMaxTokensPerRequest(opts.trialMaxOutputTokens, opts.model?.maxTokens);
   // Leeres, privates agentDir: Pi legt hier ggf. Laufzeitdateien ab; Nutzerkonfiguration bleibt unberührt
   const agentDir = await mkdtemp(join(tmpdir(), "t01-pi-"));
   try {
@@ -82,7 +104,7 @@ export async function createPiTrialSession(opts: PiTrialOptions): Promise<PiTria
           // Kosten bucht ausschließlich der Proxy; Pi rechnet nicht mit
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: opts.model?.contextWindow ?? 128_000,
-          maxTokens: opts.model?.maxTokens ?? 16_000,
+          maxTokens,
         },
       ],
     });

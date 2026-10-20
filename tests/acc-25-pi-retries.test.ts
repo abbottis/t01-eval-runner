@@ -23,12 +23,13 @@ async function startPi(token: string, maxRetries: number) {
   pi = await createPiTrialSession({
     proxyBaseUrl: h.proxyUrl,
     token,
+    trialMaxOutputTokens: 16_000,
     executor: new FakeExecutor(),
     systemPrompt: "x",
     thinkingLevel: "off",
-    // Pi fragt je Request höchstens 2000 Outputtokens an (Trialrahmen: 16 000). Bei gleich großem Wert
-    // bliebe nach einem offenen 5xx-Request kein Outputrahmen für den Retry (siehe SPEC, offener Punkt 6).
-    model: { reasoning: false, maxTokens: 2000 },
+    // Kein eigener maxTokens-Wert: Standardanteil PI_MAX_TOKENS_SHARE des Trialrahmens (16 000 → 4000).
+    // Damit bleibt nach einem offenen 5xx-Request Outputrahmen für den Retry (SPEC, offener Punkt 6, Variante a).
+    model: { reasoning: false },
     retry: { maxRetries, baseDelayMs: 5 },
   });
   return pi.session;

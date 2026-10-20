@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RoutePrice } from "../../contracts/index.ts";
 import { Ledger, type Role, type TrialInit } from "../../src/accounting/ledger.ts";
+import type { ThinkingPolicy } from "../../src/proxy/params.ts";
 import { ModelProxy } from "../../src/proxy/server.ts";
 import { FakeOpenRouter } from "./fake-openrouter.ts";
 
@@ -34,7 +35,7 @@ export interface Harness {
 
 let trialSeq = 0;
 
-export async function createHarness(opts: { budgetEur?: Partial<{ candidate: number; judge: number; setup: number; max_total: number }>; now?: () => number; tokenizerFactor?: number } = {}): Promise<Harness> {
+export async function createHarness(opts: { budgetEur?: Partial<{ candidate: number; judge: number; setup: number; max_total: number }>; now?: () => number; tokenizerFactor?: number; thinking?: ThinkingPolicy } = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), "t01-"));
   const ledgerPath = join(dir, "ledger.sqlite");
   const ledger = new Ledger(ledgerPath);
@@ -53,6 +54,7 @@ export async function createHarness(opts: { budgetEur?: Partial<{ candidate: num
     price: TEST_PRICE,
     tokenizerFactor: opts.tokenizerFactor ?? 1.5,
     ...(opts.now ? { now: opts.now } : {}),
+    ...(opts.thinking ? { thinking: opts.thinking } : {}),
   });
   const proxyUrl = await proxy.listen();
   const now = opts.now ?? Date.now;
