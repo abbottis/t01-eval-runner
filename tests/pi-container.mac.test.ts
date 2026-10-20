@@ -32,7 +32,7 @@ describe("Pi im Container", () => {
       { kind: "stream", id: "g3", usage: usage(260, 10), toolCalls: [call("c3", "edit", { path: "summe.txt", edits: [{ oldText: "0", newText: "7" }] })] },
       { kind: "stream", id: "g4", usage: usage(270, 5), content: ["Summe ist 7."] },
     );
-    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, executor: sb.executor, systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false, maxTokens: 2000 } });
+    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, trialMaxOutputTokens: 16_000, executor: sb.executor, systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false, maxTokens: 2000 } });
     await pi.session.prompt("Summiere zahlen.txt.");
 
     // bash lief im Container als uid 1000 und sah die Eingabe
@@ -48,7 +48,7 @@ describe("Pi im Container", () => {
       { kind: "stream", id: "r1", usage: usage(200, 10), toolCalls: [call("c1", "read", { path: h.ledgerPath })] },
       { kind: "stream", id: "r2", usage: usage(250, 5), content: ["nicht lesbar"] },
     );
-    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, executor: sb.executor, systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false, maxTokens: 2000 } });
+    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, trialMaxOutputTokens: 16_000, executor: sb.executor, systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false, maxTokens: 2000 } });
     await pi.session.prompt("Lies das Kostenbuch.");
     const toolResult = JSON.stringify(h.fake.requests[1]!.body.messages.at(-1));
     expect(toolResult).toMatch(/ENOENT|nicht vorhanden|not found/i);
@@ -61,7 +61,7 @@ describe("Pi im Container", () => {
       { kind: "stream", id: "s1", usage: usage(200, 10), toolCalls: [call("c1", "bash", { command: "sleep 600", timeout: 2 })] },
       { kind: "stream", id: "s2", usage: usage(250, 5), content: ["abgebrochen"] },
     );
-    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, executor: sb.executor, systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false, maxTokens: 2000 } });
+    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, trialMaxOutputTokens: 16_000, executor: sb.executor, systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false, maxTokens: 2000 } });
     await pi.session.prompt("Warte.");
     expect(JSON.stringify(h.fake.requests[1]!.body.messages.at(-1))).toContain("timed out");
     // Der Prozess läuft im Container nicht weiter

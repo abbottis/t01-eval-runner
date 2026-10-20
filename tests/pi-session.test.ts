@@ -1,7 +1,7 @@
 // Pi-SDK über den lokalen Proxy gegen den simulierten OpenRouter. Tools laufen über einen Fake-Arbeitsbereich.
 // Kein Docker nötig; Teil der CI. Container-Ausführung: tests/acc-24-…mac.test.ts und tests/acc-36-…mac.test.ts.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createPiTrialSession, PI_TOOLS, type PiTrialSession } from "../src/pi/trial-session.ts";
+import { createPiTrialSession, PI_TOOLS, type PiTrialSession, piMaxTokensPerRequest } from "../src/pi/trial-session.ts";
 import { FakeExecutor } from "./fakes/fake-executor.ts";
 import { createHarness, type Harness } from "./fakes/harness.ts";
 
@@ -26,7 +26,7 @@ describe("Pi über den Proxy", () => {
       { kind: "stream", id: "gen-pi-1", usage: usage(300, 20), toolCalls: [{ id: "call_1", name: "bash", arguments: JSON.stringify({ command: "cat daten.txt" }) }] },
       { kind: "stream", id: "gen-pi-2", usage: usage(350, 10), content: ["Die Zahl ist 42."] },
     );
-    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, executor: ex, systemPrompt: "Testsystemprompt T01", thinkingLevel: "off", model: { reasoning: false } });
+    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, trialMaxOutputTokens: 16_000, executor: ex, systemPrompt: "Testsystemprompt T01", thinkingLevel: "off", model: { reasoning: false } });
     await pi.session.prompt("Lies daten.txt.");
 
     // Tool lief im Arbeitsbereich, mit /work als Verzeichnis
@@ -61,7 +61,7 @@ describe("Pi über den Proxy", () => {
       { kind: "stream", id: "g-e", usage: usage(100, 10), toolCalls: [{ id: "c2", name: "edit", arguments: JSON.stringify({ path: "out/ergebnis.txt", edits: [{ oldText: "alt", newText: "neu" }] }) }] },
       { kind: "stream", id: "g-f", usage: usage(100, 5), content: ["fertig"] },
     );
-    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, executor: ex, systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false } });
+    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, trialMaxOutputTokens: 16_000, executor: ex, systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false } });
     await pi.session.prompt("Schreibe und ändere.");
     expect(ex.files.get("/work/out/ergebnis.txt")?.toString()).toBe("neu\n");
     expect(ex.calls.filter((c) => c.op === "writeFile").map((c) => c.arg)).toEqual(["/work/out/ergebnis.txt", "/work/out/ergebnis.txt"]);
@@ -69,7 +69,28 @@ describe("Pi über den Proxy", () => {
 
   it("ruft keine Tools außerhalb der Liste auf und kennt keine MCP-/Codemode-Tools", async () => {
     const token = h.addTrial();
-    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, executor: new FakeExecutor(), systemPrompt: "x", thinkingLevel: "off" });
+    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, trialMaxOutputTokens: 16_000, executor: new FakeExecutor(), systemPrompt: "x", thinkingLevel: "off" });
     expect(pi.session.getActiveToolNames().sort()).toEqual([...PI_TOOLS].sort());
   });
 });
+
+describe("Pi-Outputlimit je Request (SPEC, offener Punkt 6, Variante a)", () => {
+  it("fragt standardmäßig ein Viertel des Trialrahmens an", async () => {
+    const token = h.addTrial();
+    h.fake.enqueue({ kind: "stream", id: "g-lim", usage: usage(50, 5), content: ["ok"] });
+    pi = await createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, trialMaxOutputTokens: 16_000, executor: new FakeExecutor(), systemPrompt: "x", thinkingLevel: "off", model: { reasoning: false } });
+    await pi.session.prompt("Hallo");
+    expect(h.fake.requests[0]!.body.max_tokens).toBe(4000);
+  });
+
+  it("lehnt einen Wert ab, der den Trialrahmen erreicht, bevor ein Request entsteht", async () => {
+    const token = h.addTrial();
+    await expect(
+      createPiTrialSession({ proxyBaseUrl: h.proxyUrl, token, trialMaxOutputTokens: 16_000, executor: new FakeExecutor(), systemPrompt: "x", model: { maxTokens: 16_000 } }),
+    ).rejects.toThrow(/kleiner als der Outputrahmen/);
+    expect(h.fake.completionCount).toBe(0);
+    expect(piMaxTokensPerRequest(16_000, 15_999)).toBe(15_999);
+    expect(() => piMaxTokensPerRequest(3, undefined)).toThrow(); // Anteil ergäbe 0
+  });
+});
+
