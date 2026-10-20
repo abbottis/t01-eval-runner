@@ -17,11 +17,21 @@ export type Usage = {
 
 export type Scenario =
   | { kind: "json"; id: string; usage: Usage | null; content?: string }
-  /** usageSnapshots > 1 simuliert mehrfach gesendete Usage; der letzte Wert gilt. */
-  | { kind: "stream"; id: string; usage: Usage | null; usageSnapshots?: number; content?: string[] }
+  /**
+   * usageSnapshots > 1 simuliert mehrfach gesendete Usage; der letzte Wert gilt.
+   * toolCalls: Tool-Aufrufe im OpenAI-Streamformat (für Pi); dann finish_reason "tool_calls".
+   */
+  | { kind: "stream"; id: string; usage: Usage | null; usageSnapshots?: number; content?: string[]; toolCalls?: ToolCall[] }
   /** Bricht die Verbindung nach dem ersten Chunk ab, ohne Usage. */
   | { kind: "stream_abort"; id: string }
   | { kind: "error"; status: number; body: unknown };
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  /** JSON-kodierte Argumente, wie sie das Modell liefert. */
+  arguments: string;
+}
 
 export interface RecordedRequest {
   path: string;
@@ -92,9 +102,15 @@ export class FakeOpenRouter {
       case "stream": {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write(": OPENROUTER PROCESSING\n\n");
-        for (const part of s.content ?? ["Hal", "lo"]) {
+        for (const part of s.content ?? (s.toolCalls ? [] : ["Hal", "lo"])) {
           res.write(`data: ${JSON.stringify({ id: s.id, choices: [{ index: 0, delta: { content: part } }] })}\n\n`);
         }
+        (s.toolCalls ?? []).forEach((tc, index) => {
+          const delta = { tool_calls: [{ index, id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }] };
+          res.write(`data: ${JSON.stringify({ id: s.id, choices: [{ index: 0, delta }] })}\n\n`);
+        });
+        const finish = s.toolCalls?.length ? "tool_calls" : "stop";
+        res.write(`data: ${JSON.stringify({ id: s.id, choices: [{ index: 0, delta: {}, finish_reason: finish }] })}\n\n`);
         const n = s.usage ? (s.usageSnapshots ?? 1) : 0;
         for (let i = 0; i < n; i++) {
           res.write(`data: ${JSON.stringify({ id: s.id, choices: [], usage: s.usage })}\n\n`);

@@ -13,5 +13,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "tests", "contracts", "vitest.config.ts"]
+  "include": ["src", "tests", "contracts", "vitest.config.ts", "vitest.mac.config.ts"]
 }
