@@ -1,0 +1,21 @@
+# Runner-Softwaretests: Typprüfung und Vitest mit simulierten Antworten.
+# Keine Secrets, keine echten Modellaufrufe (Konzept 12.5, Abnahmetest 43).
+name: runner-ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run check

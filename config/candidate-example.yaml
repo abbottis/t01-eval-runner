@@ -1,0 +1,48 @@
+# Beispielprofil nach Konzept 3.3. Projektschema, kein Pi- oder OpenCode-Format.
+# Schema: contracts/profile.ts. Eigene Profile liegen lokal beim Betreiber, nicht im Repo.
+
+profile_id: candidate-example           # Kleinbuchstaben, Ziffern, Bindestrich
+
+provider:
+  adapter: openrouter                   # v0.1: einziger Provider
+  base_url: https://openrouter.ai/api/v1
+  api_key_env: OPENROUTER_API_KEY       # Name der Variable; Key ist genau einem Experiment zugeordnet und kreditlimitiert
+
+model:
+  id: author/model-version              # exakte Modell-ID der Route
+  thinking: standard                    # standard | off; Non-Thinking ist ein eigenes Profil
+  # thinking_effort: medium             # nur wenn die Route einen expliziten Effort braucht
+  tokenizer_factor: null                # null = vorläufig 1,5; nach Kalibrierung >= 1,25
+
+experiment:
+  suite: core-budget-v0.1
+  suite_lock: suite.lock.json           # Release, Commit und Paketprüfsumme; kein stilles latest
+  runner_api: 1                         # Hauptversion der Runner-Schnittstelle
+  preset: screen                        # screen | verify
+  concurrency: 1                        # seriell; Teil der Kostenkontrolle
+  verify_total_rounds: 3                # Screen + 2 weitere Runden
+  verify_reuse_screen: true             # Screen-Trials werden nicht erneut ausgeführt
+  active_deadline_screen_minutes: 90
+  active_deadline_total_minutes: 240    # Screen + Verify zusammen
+
+evaluation:
+  judge_pair: calibrated-pair-v1
+  weights: [0.5, 0.5]                   # exakt 1:1
+  apply_same_pair_to_all_candidates: true
+
+budget:                                 # gilt für Screen + Verify gemeinsam, wird nicht zurückgesetzt
+  currency: EUR
+  target_total: 6.00
+  max_total: 9.00
+  candidate_max: 6.50
+  judge_max: 1.50                       # beide Judges, alle gewerteten Trials
+  setup_max: 0.25                       # laufbezogene Anschlussprüfungen
+  reserve: 0.75                         # Gebühren und Unsicherheit; nicht für Zusatztrials
+  screen_plan_basis: worst_case_envelope
+  verify_plan_basis: measured_screen_plus_remaining_forecast
+  verify_remaining_safety_factor: 1.5   # Restprognose = Screenkosten x 2 x 1,5
+
+report:
+  formats: [json, csv, markdown, svg, png, html]
+  optional_formats: [pdf, outlined_svg]
+  generate_automatically: true

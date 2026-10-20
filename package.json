@@ -1,0 +1,28 @@
+{
+  "name": "t01-eval-runner",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Ausführungssoftware für T01 Praxis-Eval: CLI, Proxy, Kostenkontrolle, Provideradapter, Berichte",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13 <23"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "contracts:export": "tsx src/cli/export-contracts.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "js-tiktoken": "1.0.21",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.0.5"
+  }
+}
