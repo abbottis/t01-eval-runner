@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { FxRate } from "../../contracts/index.ts";
 import { type Runtime, runScreen, type TaskAdapter } from "../controller/screen.ts";
 import { N8nAdapter } from "../n8n/adapter.ts";
+import { PI_IMAGES, PiAdapter } from "../pi/adapter.ts";
 import { loadProfile } from "../profile/load.ts";
 import { fetchModelEntry, routePriceFromEntry } from "../provider/openrouter-models.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
@@ -17,9 +18,13 @@ import { readProviderKey } from "./read-provider-key.ts";
  * und wird nie ausgegeben. Der Wechselkurs wird ausdrücklich angegeben und im Ergebnis gespeichert.
  */
 
-// Adapter je Ausführungsweg: n8n seit B.2; Pi im Container folgt mit B.3.
+// Adapter je Ausführungsweg: n8n seit B.2, Pi (A2 mit Rechenwerkzeugen, A6 mit Node) seit B.3; pi_n8n (A7) folgt.
 // Ohne passenden Adapter stoppt der Lauf vor dem ersten Kandidatenrequest.
-const ADAPTERS: Partial<Record<Runtime, TaskAdapter>> = { n8n: new N8nAdapter() };
+const ADAPTERS: Partial<Record<Runtime, TaskAdapter>> = {
+  n8n: new N8nAdapter(),
+  pi: new PiAdapter({ image: PI_IMAGES.pi }),
+  pi_container: new PiAdapter({ image: PI_IMAGES.pi_container }),
+};
 
 function runnerState(): { version: string; commit: string } {
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();

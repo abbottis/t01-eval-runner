@@ -174,8 +174,9 @@ export class DockerWorkspaceExecutor implements WorkspaceExecutor {
   constructor(private readonly container: string) {}
 
   async exec(command: string, opts: { cwd: string; onData: (data: Buffer) => void; signal?: AbortSignal; timeoutSec?: number }): Promise<{ exitCode: number | null }> {
-    // Eigene Prozessgruppe (setsid), PID-Datei in /tmp: Abbruch und Timeout beenden die Gruppe im Container,
-    // nicht nur den docker-exec-Client auf dem Host.
+    // Der Prozess von docker exec ist bereits Gruppen- und Sitzungsleiter (gemessen: pid = pgrp = sid).
+    // PID-Datei in /tmp: Abbruch und Timeout beenden die Gruppe im Container, nicht nur den docker-exec-Client.
+    // Kein setsid: busybox-setsid forkt dann und die Ausgabe des Befehls ginge verloren.
     const pidFile = `/tmp/.t01-exec-${++this.seq}.pid`;
     const script = `echo $$ > ${pidFile}; exec sh -c "$1"`;
     let reason: "aborted" | "timeout" | null = null;
@@ -188,7 +189,7 @@ export class DockerWorkspaceExecutor implements WorkspaceExecutor {
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     const timer = opts.timeoutSec !== undefined ? setTimeout(() => kill("timeout"), opts.timeoutSec * 1000) : undefined;
     try {
-      const r = await docker(["exec", "--workdir", opts.cwd, this.container, "setsid", "sh", "-c", script, "t01", command], { onData: opts.onData });
+      const r = await docker(["exec", "--workdir", opts.cwd, this.container, "sh", "-c", script, "t01", command], { onData: opts.onData });
       if (reason === "aborted") throw new Error("aborted");
       if (reason === "timeout") throw new Error(`timeout:${opts.timeoutSec}`);
       return { exitCode: r.code };
