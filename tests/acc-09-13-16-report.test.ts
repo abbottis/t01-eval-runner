@@ -65,7 +65,7 @@ describe("Offline-Bericht", () => {
     }
 
     // Abnahmetest 13: Status getrennt, nie gestartete Trials als not_run
-    expect(first.status_counts).toEqual({ passed: 0, failed: 1, limit_stopped: 1, infra_error: 1, not_run: 1 });
+    expect(first.status_counts).toEqual({ passed: 0, failed: 1, limit_stopped: 1, infra_error: 1, not_run: 1, pending_review: 0 });
 
     // Offene Abrechnung: Werte unbekannt statt 0, Reservierung im Budget sichtbar
     const open = first.trials.find((t) => t.trial_id === "t-open")!;

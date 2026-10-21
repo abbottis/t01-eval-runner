@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:mac": "scripts/check-mac.sh && vitest run --config vitest.mac.config.ts",
+    "eval": "tsx src/cli/eval.ts",
     "contracts:export": "tsx src/cli/export-contracts.ts",
     "check": "npm run typecheck && npm test"
   },

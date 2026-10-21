@@ -2,12 +2,13 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { FxRate, RoutePrice } from "../../contracts/index.ts";
+import { FxRate } from "../../contracts/index.ts";
 import { Ledger } from "../accounting/ledger.ts";
 import { nanoToUsd } from "../accounting/money.ts";
 import { reconcileWithBackoff } from "../accounting/reconcile.ts";
 import { normalizeOpenRouterGeneration } from "../accounting/usage.ts";
 import { createPiTrialSession } from "../pi/trial-session.ts";
+import { fetchModelEntry, routePriceFromEntry } from "../provider/openrouter-models.ts";
 import { ModelProxy } from "../proxy/server.ts";
 import { buildReport, writeReport } from "../reporting/report.ts";
 import { prepareTrialDir, TrialSandbox } from "../sandbox/trial-sandbox.ts";
@@ -55,23 +56,10 @@ async function main(): Promise<number> {
   await mkdir(outDir, { recursive: true });
 
   // 1. Tarif (öffentlicher Endpunkt, ohne Schlüssel)
-  const models = (await (await fetch(`${OPENROUTER}/models`)).json()) as { data: any[] };
-  const entry = models.data.find((m) => m.id === model);
+  const entry = (await fetchModelEntry(OPENROUTER, model)) as any;
   if (!entry) return stop(outDir, `Modell ${model} nicht in /models gefunden`);
   await writeFile(join(outDir, "model.json"), `${JSON.stringify(entry, null, 2)}\n`);
-  const p = entry.pricing ?? {};
-  const perTok = (v: unknown) => (v === undefined || v === null ? 0 : Number(v));
-  const price = RoutePrice.parse({
-    currency: "USD",
-    unit: "per_token",
-    input: perTok(p.prompt),
-    output: perTok(p.completion),
-    cache_read: p.input_cache_read !== undefined ? perTok(p.input_cache_read) : undefined,
-    cache_write: p.input_cache_write !== undefined ? perTok(p.input_cache_write) : undefined,
-    request_fee: perTok(p.request),
-    source: `${OPENROUTER}/models`,
-    retrieved_at: new Date().toISOString(),
-  });
+  const price = routePriceFromEntry(entry, `${OPENROUTER}/models`, new Date().toISOString());
   if ([price.input, price.output, price.request_fee, price.cache_read ?? 0, price.cache_write ?? 0].some((v) => !(v === 0))) {
     return stop(outDir, `Modell ${model} ist laut /models nicht kostenlos`);
   }

@@ -102,7 +102,7 @@ export function buildReport(
     };
   });
 
-  const status_counts = { passed: 0, failed: 0, limit_stopped: 0, infra_error: 0, not_run: 0 } as Record<TrialStatus, number>;
+  const status_counts = { passed: 0, failed: 0, limit_stopped: 0, infra_error: 0, not_run: 0, pending_review: 0 } as Record<TrialStatus, number>;
   for (const t of trialSummaries) status_counts[t.status]++;
 
   return {

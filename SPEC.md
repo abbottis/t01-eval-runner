@@ -20,6 +20,18 @@ Maßgeblich ist `t01-praxis-eval-konzept-v1.4.md` (Hauptteil). Dieses Dokument o
 | A.3 | MacBook | Setup-Skript, Container-Netzisolation, Pi-SDK (gepinnt) über den Proxy, weiterhin simuliert | umgesetzt, Tests grün (nur simuliert; `npm run test:mac` mit OrbStack) |
 | A.4 | MacBook | Echte Anschlussprüfung mit begrenztem Key, Entwicklungsbudget höchstens 2 EUR, nur nach ausdrücklicher Freigabe | Lauf 1 (2026-10-20 18:33 UTC): Trial `failed`, Experimentstopp nach Request 1 (Input unterschätzt). Lauf 2 (18:49 UTC, nach Korrekturen 4, 9, 10): Trial `passed` (`summe.txt` = 12), 4 Requests, alle `settled`/`measured`, 0 USD; Input nativ/Schätzung 1164/1406, 1335/1739, 1452/2025, 1547/2238; Output 59/75/60/39, Reasoning 0/41/0/0; Summen im Bericht stimmen mit dem Kostenbuch überein; Abgleich über `/generation` für 3 von 4 Generationen identisch (Tokens, Cache, Kosten), die erste lieferte 4× HTTP 404. Schlüssel in keiner Datei unter `runs/` oder im Repo. **Abgeschlossen (Entscheidung Tobias, 2026-10-20):** Kette, Kostenbuch und Bericht stimmig; der fehlende Abgleich der ersten Generation (Punkt 10) bleibt offen und wird mit der Teststeuerung gelöst. Abnahmetest 37 ist damit nicht nachgewiesen. |
 
+### Etappe B in Schritten
+
+Plan freigegeben 2026-10-21. Inhalte von A1, A2 und A6 entstehen im Suite-Repo `t01-praxis-eval` (privat bis zum ersten Release), nicht hier.
+
+| Schritt | Ort | Inhalt | Stand |
+|---|---|---|---|
+| B.1a | Cloud | Stopp-Status 403, gestaffelte Nachführung, Höchstwert je Request im Suite-Vertrag (offene Punkte 6, 10, 11) | umgesetzt, Tests grün (nur simuliert) |
+| B.1b | Cloud | Teststeuerung: `npm run eval` und `runScreen` (`src/controller/screen.ts`): Startregel, Adapter- und Grader-Schnittstelle, serielle Trials, Deadlines, Status, Abdeckung, Nachführung, Bericht | umgesetzt, Tests grün (nur simuliert, Adapter folgen in B.2/B.3) |
+| B.2 | MacBook | n8n-Adapter für A1: gepinnte n8n-Testinstanz je Lauf im internen Netz, Abschluss über die Execution | offen |
+| B.3 | MacBook | Adapter für A2 (Pi mit Rechentools) und A6 (Container mit Starter-Repo), verdeckte Prüfung im Graderbereich | offen |
+| B.4 | MacBook | Echte Läufe A1, A2, A6 mit kleinem Entwicklungsbudget, nur nach ausdrücklicher Freigabe | offen |
+
 ## Abnahmetests (Konzept 14.2) → Nachweis
 
 Status: `offen` · `teilweise` (Teilaspekt automatisch geprüft) · `erfüllt` (vollständig automatisch geprüft).
@@ -28,7 +40,7 @@ Status: `offen` · `teilweise` (Teilaspekt automatisch geprüft) · `erfüllt` (
 |---:|---|---|---|---|
 | 1 | Ein Befehl startet alle sieben Aufgaben | C | offen | |
 | 2 | Modellwechsel ohne n8n-Nodes zu ändern | B | offen | |
-| 3 | Zu teure Konfiguration vor Kandidatenrequest abgelehnt | A | teilweise | `tests/acc-03-31-preflight.test.ts` (Screen-Startregel), `tests/acc-proxy.test.ts` (Proxy lehnt vor dem Senden ab). Einbindung in den Startbefehl folgt mit der Teststeuerung. |
+| 3 | Zu teure Konfiguration vor Kandidatenrequest abgelehnt | A | teilweise | `tests/acc-03-31-preflight.test.ts` (Screen-Startregel), `tests/acc-proxy.test.ts` (Proxy lehnt vor dem Senden ab), `tests/controller-screen.test.ts` (Teststeuerung startet bei zu teurer Route, fehlendem Adapter oder Verify nicht und sendet keinen Request). |
 | 4 | Kandidat, Judge, n8n können Proxy nicht umgehen | A/B | offen | |
 | 5 | Ausstehender Request bleibt reserviert, kein doppelter Budgetraum | A | erfüllt | `tests/acc-proxy.test.ts` (gleichzeitige Requests, offener Request auch für zweiten Prozess) |
 | 6 | Simulierter Zeitabbruch schreibt vollständigen Teilbericht | A | offen | |
@@ -38,14 +50,14 @@ Status: `offen` · `teilweise` (Teilaspekt automatisch geprüft) · `erfüllt` (
 | 10 | Ungültige Graderantwort / Judgebudget leer → vorläufig | C | offen | |
 | 11 | n8n-Startsignal ≠ fertige Redaktion | B | offen | |
 | 12 | Kaputter Workflow/Bugpatch fällt am Endzustand durch | B/C | offen | |
-| 13 | `not_run`, Fehlschlag, Infrastrukturfehler unterscheidbar | A | teilweise | `contracts/result.ts`, `tests/acc-09-13-16-report.test.ts` (Bericht trennt die Status). Setzen der Status bei Abbruch folgt mit der Teststeuerung. |
+| 13 | `not_run`, Fehlschlag, Infrastrukturfehler unterscheidbar | A | teilweise | `contracts/result.ts`, `tests/acc-09-13-16-report.test.ts` (Bericht trennt die Status), `tests/controller-screen.test.ts` (Teststeuerung setzt `infra_error`, `limit_stopped`, `failed`, `pending_review` und `not_run` nach Experimentstopp oder Deadline; Abdeckung geplant/gestartet/abgeschlossen/bestanden). Mit echten Adaptern in B.2/B.3 erneut nachweisen. |
 | 14 | Kein Auflade-, Fallback- oder Budgeterhöhungsweg | A | teilweise | `tests/acc-proxy.test.ts` (Fallback-/Routingfelder entfernt, ausgeschöpftes Budget bleibt zu, keine Erhöhungsmethode, bestehendes Experiment nicht neu budgetierbar). Für n8n- und Pi-Anbindung erneut prüfen. |
 | 15 | JSON, CSV, Markdown, SVG, PNG, `report.html` automatisch | A (Tabellen) / C | offen | |
 | 16 | Neuauswertung aus Rohdaten ohne Inference | A | teilweise | `tests/acc-09-13-16-report.test.ts` (Kostenbericht aus Rohdaten, identisch reproduzierbar). Graderdaten folgen. |
 | 17 | Pflichtartikel/Quellenmatrix nicht als Statusprosa | B | offen | |
 | 18 | Streaming-Snapshots nicht mehrfach als Kommunikation | A | offen | |
 | 19 | Timeout/abgeschnitten → kein Kürzebonus | C | offen | |
-| 20 | Stufen-, Aufgaben-, Wellenzeit unterscheidbar | A/B | offen | |
+| 20 | Stufen-, Aufgaben-, Wellenzeit unterscheidbar | A/B | teilweise | `src/controller/screen.ts` speichert Start, Ende und Dauer je Trial in `results.json`; Stufenzeit (A1, n8n) und Wellenzeit folgen in B.2. |
 | 21 | Zwei Berichtsbereiche, kein Gesamtsieger | C | offen | |
 | 22 | Gute/falsche Referenzartefakte korrekt unterschieden | C | offen | |
 | 23 | Diagramme = Datensatz, fehlend ≠ null | C | offen | |
@@ -84,6 +96,8 @@ Status: `offen` · `teilweise` (Teilaspekt automatisch geprüft) · `erfüllt` (
 - **Arbeitsumgebung (A.3):** je Trial ein Container in einem internen Docker-Netz (`--internal`) plus Weiterleitungs-Container (`alpine/socat`, per Digest gepinnt), der nur zu `host.docker.internal:<Proxyport>` weiterleitet; im Container erreichbar als `http://proxy:8080/v1` (`T01_PROXY_URL`). Mount nur des Trial-Verzeichnisses unter `/work`; uid 1000, read-only rootfs, tmpfs `/tmp`, `--cap-drop ALL`, `no-new-privileges`, Limits für Prozesse, Speicher und CPU. Alle Ressourcen tragen das Label `t01.sandbox` und den Präfix `t01-`. Implementierung: `src/sandbox/`. Images: `src/sandbox/images.ts`.
 - **Pi (A.3):** `@earendil-works/pi-coding-agent` 1.3.0 (Nachfolger von `@mariozechner/pi-coding-agent`, dort 8 bekannte hohe Schwachstellen), exakt gepinnt. Session, Einstellungen, Zugangsdaten und Modellkatalog nur im Speicher; eigener ResourceLoader ohne Extensions (damit kein MCP/Codemode), Skills, Prompt-Templates und Kontextdateien; Tools nur `read`, `bash`, `edit`, `write`, ausgeführt per `docker exec` im Arbeitscontainer. Modell ist ein Custom Provider mit Base-URL des lokalen Proxys und Trial-Token. Kompaktierung aus, HTTP-Retries in pi-ai aus, Session-Retries begrenzt (Standard 1), Installationstelemetrie aus. Implementierung: `src/pi/trial-session.ts`.
 - **Presets:** Das Profil enthält vorerst Experiment- und Budgetwerte wie im Konzeptbeispiel 3.3. Laut Konzept 12.2 gehören Aufgabenhüllen und Presets in die Suite; die Zusammenführung folgt, sobald das Suite-Repo existiert.
+- **Teststeuerung (B.1):** `runScreen` startet nur, wenn Startregel (Konzept 7.4), Preset `screen`, bekannte Aufgaben und ein Adapter je Ausführungsweg vorliegen; sonst `not_run` für alle Aufgaben ohne Kandidatenrequest. Trials laufen seriell; Trialdeadline = min(Start + `max_minutes`, Screen-Deadline). Nach Experimentstopp oder Deadline starten keine weiteren Trials. Ein Adapter meldet `completed`, `limit_stopped` oder `infra_error`; bestanden wird erst durch einen Grader am Endzustand. Ohne Grader oder bei Graderfehler: `pending_review` (neuer Status; Konzept 9: offene Bestehensentscheidung getrennt, nicht als Fehler). Ergebnis: `results.json` (alle geplanten Aufgaben, Abdeckung) plus Offline-Bericht.
+- **Tarif und Kurs im Startbefehl:** Tarif aus `/models` der Route; fehlt ein Pflichtpreis, Abbruch statt 0 (`src/provider/openrouter-models.ts`). Der Wechselkurs wird beim Start ausdrücklich angegeben (`--fx-eur-per-usd`, `--fx-source`) und gespeichert. Runner-Commit aus Git; ein veränderter Arbeitsstand erhält `+dirty`.
 
 ## Offene Punkte
 
