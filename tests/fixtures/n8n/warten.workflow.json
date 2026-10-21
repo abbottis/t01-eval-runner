@@ -1,0 +1,96 @@
+{
+  "name": "t01 Warten",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "t01-warten",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "name": "Start",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "t01-warten"
+    },
+    {
+      "parameters": {
+        "amount": 60,
+        "unit": "seconds"
+      },
+      "name": "Warten",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        220,
+        0
+      ],
+      "webhookId": "t01-warten-wait"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "__T01_PROXY_BASE_URL__/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-t01-stage-id",
+              "value": "stufe-1"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ messages: [{ role: 'user', content: 'Hallo' }], max_tokens: $('Start').item.json.body.params.max_output_tokens_per_request }) }}",
+        "options": {}
+      },
+      "name": "Proxy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t01-proxy",
+          "name": "t01-proxy"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Warten",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warten": {
+      "main": [
+        [
+          {
+            "node": "Proxy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

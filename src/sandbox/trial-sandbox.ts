@@ -38,10 +38,28 @@ export interface SandboxLimits {
 
 export const DEFAULT_LIMITS: SandboxLimits = { pids: 256, memory: "1g", cpus: "1", tmpSize: "64m" };
 
+export interface SandboxMount {
+  /** Absoluter Host-Pfad. */
+  src: string;
+  dst: string;
+  readonly: boolean;
+}
+
 export interface SandboxOptions {
   trialId: string;
-  /** Host-Verzeichnis mit den Kopien der freigegebenen Eingaben; wird als /work gemountet. */
-  trialDir: string;
+  /** Host-Verzeichnis mit den Kopien der freigegebenen Eingaben; wird als /work gemountet (Pi-Weg). */
+  trialDir?: string;
+  /** Weitere Mounts (z. B. n8n: Quellen schreibgeschützt, Ausgabe beschreibbar). Nur Trial-eigene Verzeichnisse. */
+  mounts?: SandboxMount[];
+  /** Weitere tmpfs-Ziele mit Größe, z. B. { "/home/node/.n8n": "256m" }; Inhalt verschwindet mit dem Container. */
+  tmpfs?: Record<string, string>;
+  /** Zusätzliche Umgebungsvariablen (nie Schlüssel oder Tokens). */
+  env?: Record<string, string>;
+  /** Startbefehl statt `sleep`; der Container muss bis zum Abbau laufen. */
+  entrypoint?: string;
+  command?: string[];
+  /** Nutzer im Container; Standard 1000:1000. */
+  user?: string;
   /** Port des lokalen Proxys auf dem Host (ModelProxy). */
   proxyPort: number;
   /** Arbeitsimage, exakt gepinnt. Standard: DEFAULT_WORK_IMAGE. */
@@ -50,7 +68,7 @@ export interface SandboxOptions {
 }
 
 export class TrialSandbox {
-  private destroyed = false;
+  private destroying: Promise<void> | undefined;
 
   private constructor(
     readonly trialId: string,
@@ -66,7 +84,8 @@ export class TrialSandbox {
   }
 
   static async create(opts: SandboxOptions): Promise<TrialSandbox> {
-    if (!isAbsolute(opts.trialDir)) throw new Error("trialDir muss ein absoluter Pfad sein");
+    const mounts: SandboxMount[] = [...(opts.trialDir ? [{ src: opts.trialDir, dst: WORK_DIR, readonly: false }] : []), ...(opts.mounts ?? [])];
+    for (const m of mounts) if (!isAbsolute(m.src)) throw new Error(`Mount-Quelle muss ein absoluter Pfad sein: ${m.src}`);
     const limits = { ...DEFAULT_LIMITS, ...opts.limits };
     const slug = `${opts.trialId.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 32)}-${randomBytes(3).toString("hex")}`;
     const net = `t01-${slug}-net`;
@@ -90,14 +109,17 @@ export class TrialSandbox {
       await dockerOk([
         "run", "-d", "--name", work, ...labels, ...hardening,
         "--network", net,
-        "--user", "1000:1000",
+        "--user", opts.user ?? "1000:1000",
         "--pids-limit", String(limits.pids), "--memory", limits.memory, "--cpus", limits.cpus,
         "--tmpfs", `/tmp:rw,nosuid,nodev,size=${limits.tmpSize}`,
-        "--mount", `type=bind,src=${opts.trialDir},dst=${WORK_DIR}`,
-        "--workdir", WORK_DIR,
+        ...Object.entries(opts.tmpfs ?? {}).flatMap(([dst, size]) => ["--tmpfs", `${dst}:rw,nosuid,nodev,size=${size},uid=1000,gid=1000`]),
+        ...mounts.flatMap((m) => ["--mount", `type=bind,src=${m.src},dst=${m.dst}${m.readonly ? ",readonly" : ""}`]),
+        ...(opts.trialDir ? ["--workdir", WORK_DIR] : []),
         "--env", `T01_PROXY_URL=http://${PROXY_ALIAS}:${FORWARDER_PORT}/v1`,
+        ...Object.entries(opts.env ?? {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
+        ...(opts.entrypoint ? ["--entrypoint", opts.entrypoint] : []),
         opts.image ?? DEFAULT_WORK_IMAGE,
-        "sleep", "2147483647",
+        ...(opts.command ?? ["sleep", "2147483647"]),
       ]);
     } catch (e) {
       await sandbox.destroy();
@@ -106,12 +128,16 @@ export class TrialSandbox {
     return sandbox;
   }
 
-  /** Entfernt Container und Netz dieses Trials. Mehrfacher Aufruf ist unschädlich. */
-  async destroy(): Promise<void> {
-    if (this.destroyed) return;
-    this.destroyed = true;
-    await docker(["rm", "-f", this.workName, this.forwarderName]);
-    await docker(["network", "rm", this.networkName]);
+  /**
+   * Entfernt Container und Netz dieses Trials. Mehrfacher und gleichzeitiger Aufruf ist unschädlich:
+   * alle Aufrufer warten auf denselben Abbau (z. B. Deadline-Abbruch und regulärer Abschluss).
+   */
+  destroy(): Promise<void> {
+    this.destroying ??= (async () => {
+      await docker(["rm", "-f", this.workName, this.forwarderName]);
+      await docker(["network", "rm", this.networkName]);
+    })();
+    return this.destroying;
   }
 }
 

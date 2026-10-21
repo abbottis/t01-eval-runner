@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { FxRate } from "../../contracts/index.ts";
 import { type Runtime, runScreen, type TaskAdapter } from "../controller/screen.ts";
+import { N8nAdapter } from "../n8n/adapter.ts";
 import { loadProfile } from "../profile/load.ts";
 import { fetchModelEntry, routePriceFromEntry } from "../provider/openrouter-models.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
@@ -16,9 +17,9 @@ import { readProviderKey } from "./read-provider-key.ts";
  * und wird nie ausgegeben. Der Wechselkurs wird ausdrücklich angegeben und im Ergebnis gespeichert.
  */
 
-// Adapter je Ausführungsweg kommen mit B.2 (n8n) und B.3 (Pi im Container) dazu.
+// Adapter je Ausführungsweg: n8n seit B.2; Pi im Container folgt mit B.3.
 // Ohne passenden Adapter stoppt der Lauf vor dem ersten Kandidatenrequest.
-const ADAPTERS: Partial<Record<Runtime, TaskAdapter>> = {};
+const ADAPTERS: Partial<Record<Runtime, TaskAdapter>> = { n8n: new N8nAdapter() };
 
 function runnerState(): { version: string; commit: string } {
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();

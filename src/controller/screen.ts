@@ -23,6 +23,8 @@ export interface TrialContext {
   suiteDir: string;
   runId: string;
   trialId: string;
+  /** Modell-ID aus dem Profil; der Proxy erzwingt sie ohnehin, Adapter reichen sie nur durch (z. B. n8n-Payload). */
+  model: string;
   /** Vom Controller angelegtes, leeres Verzeichnis für Arbeitsstand und Endartefakte. */
   workDir: string;
   proxyBaseUrl: string;
@@ -33,6 +35,8 @@ export interface TrialContext {
   thinking: { mode: "standard" | "off"; effort?: string };
   /** Löst bei Ablauf der Trial- oder Experimentdeadline aus. */
   signal: AbortSignal;
+  /** Code des letzten kontrollierten Proxy-Stopps (403) dieses Trials, sonst null; für Clients ohne Fehlerkörper (n8n). */
+  lastProxyStop(): string | null;
 }
 
 export type AdapterOutcome =
@@ -218,12 +222,14 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         suiteDir: opts.suiteDir,
         runId,
         trialId,
+        model: profile.model.id,
         workDir,
         proxyBaseUrl: proxyUrl,
         token,
         maxOutputTokensPerRequest: piMaxTokensPerRequest(task.limits.max_output_tokens, task.limits.max_output_tokens_per_request),
         thinking,
         signal: abort.signal,
+        lastProxyStop: () => proxy.lastStop(trialId),
       });
     } catch (e) {
       outcome = { kind: "infra_error", reason: `Adapter: ${(e as Error).message}` };

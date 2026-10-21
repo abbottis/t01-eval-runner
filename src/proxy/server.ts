@@ -35,6 +35,8 @@ export const STAGE_HEADER = "x-t01-stage-id";
 export class ModelProxy {
   private server: Server | null = null;
   private readonly credentials = new Map<string, string>(); // token → trial_id
+  // Letzter kontrollierter Stopp (403) je Trial: Clients wie n8n reichen den Fehlerkörper nicht weiter
+  private readonly lastStops = new Map<string, string>(); // trial_id → Code
   private readonly now: () => number;
   private readonly fetchImpl: typeof fetch;
 
@@ -49,6 +51,11 @@ export class ModelProxy {
     const token = `t01-local-${randomBytes(24).toString("hex")}`;
     this.credentials.set(token, trialId);
     return token;
+  }
+
+  /** Code des letzten 403-Stopps für diesen Trial (z. B. request_limit), sonst null. */
+  lastStop(trialId: string): string | null {
+    return this.lastStops.get(trialId) ?? null;
   }
 
   revokeCredential(token: string): void {
@@ -99,6 +106,7 @@ export class ModelProxy {
     const remainingOut = this.opts.ledger.remainingOutputTokens(trialId);
     const maxTokens = Math.min(requestedMaxTokens ?? remainingOut, remainingOut);
     if (maxTokens <= 0) {
+      this.lastStops.set(trialId, "output_limit");
       return sendError(res, STOP_STATUS, "output_limit", "Outputrahmen des Trials ist ausgeschöpft");
     }
     if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
@@ -116,6 +124,7 @@ export class ModelProxy {
     });
     if (!reservation.ok) {
       const status = reservation.code.startsWith("budget") ? 402 : STOP_STATUS;
+      if (status === STOP_STATUS) this.lastStops.set(trialId, reservation.code);
       return sendError(res, status, reservation.code, reservation.message);
     }
     const requestId = reservation.request_id;

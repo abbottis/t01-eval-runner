@@ -63,7 +63,7 @@ export async function loadSuite(opts: LoadSuiteOptions): Promise<LoadedSuite> {
   }
 
   for (const task of manifest.tasks) {
-    for (const ref of [task.briefing, task.rubric, ...task.inputs]) {
+    for (const ref of [task.briefing, task.rubric, ...task.inputs, ...(task.workflow ? [task.workflow] : [])]) {
       let actual: string;
       try {
         actual = await sha256File(join(dir, ref.path));
