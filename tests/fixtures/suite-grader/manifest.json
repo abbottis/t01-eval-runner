@@ -1,0 +1,56 @@
+{
+  "manifest_version": 1,
+  "suite_id": "t01-dev-grader-fixture",
+  "suite_version": "0.0.0-dev",
+  "runner_api": 1,
+  "tested_runner_versions": [
+    "0.0.0"
+  ],
+  "scoring": {
+    "max_points": 20,
+    "pass_threshold": 16
+  },
+  "tasks": [
+    {
+      "task_id": "A6",
+      "title": "Platzhalter Bugfix mit verstecktem Test",
+      "area": "technical",
+      "runtime": "pi_container",
+      "briefing": {
+        "path": "briefings/a6.md",
+        "sha256": "9bf333254b46169d9670139f58fac40e03fdfe4cca89a37e642c3dd496aa5662"
+      },
+      "inputs": [
+        {
+          "path": "inputs/repo/package.json",
+          "sha256": "5a065fe7d8eab2a582f428e11c2ea63aaf70607a54f69cfd5c711b5c53d91b32"
+        },
+        {
+          "path": "inputs/repo/sum.js",
+          "sha256": "8c74d5e436e79c7789cd1c4751fd7527c4300737755e93314c1471c9ff30b2c2"
+        },
+        {
+          "path": "inputs/repo/sum.test.js",
+          "sha256": "0d4a0e989ed7ebd1f493fe9010cbaa185a995dc171aff96d7c4010ed63b52ae3"
+        }
+      ],
+      "rubric": {
+        "path": "rubrics/a6.json",
+        "sha256": "8da53db6be4fb0fe779f5246e8bae9ba768d9d49e66cb55f0af1928bcefe1edd"
+      },
+      "graders": [
+        {
+          "kind": "deterministic",
+          "entrypoint": "graders/a6.ts",
+          "timeout_seconds": 60
+        }
+      ],
+      "limits": {
+        "max_minutes": 5,
+        "max_requests": 6,
+        "max_input_tokens": 40000,
+        "max_output_tokens": 16000
+      }
+    }
+  ]
+}

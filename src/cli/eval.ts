@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { FxRate } from "../../contracts/index.ts";
 import { type Runtime, runScreen, type TaskAdapter } from "../controller/screen.ts";
+import { DockerGraderRunner } from "../grading/docker-runner.ts";
+import { SuiteGrader } from "../grading/suite-grader.ts";
 import { N8nAdapter } from "../n8n/adapter.ts";
 import { PI_IMAGES, PiAdapter } from "../pi/adapter.ts";
 import { loadProfile } from "../profile/load.ts";
@@ -82,6 +84,15 @@ async function main(): Promise<number> {
     return 2;
   }
 
+  // Je Aufgabe mit deterministischem Grader ein SuiteGrader; Ausführung isoliert im Container ohne Netz.
+  // Aufgaben nur mit Judge-Gradern bleiben bis Etappe C ohne Grader (pending_review).
+  const graderRunner = new DockerGraderRunner();
+  const graders = Object.fromEntries(
+    suite.manifest.tasks
+      .filter((t) => t.graders.some((g) => g.kind === "deterministic"))
+      .map((t) => [t.task_id, new SuiteGrader({ runner: graderRunner, scoring: suite.manifest.scoring })]),
+  );
+
   const result = await runScreen({
     profile,
     suite,
@@ -91,6 +102,7 @@ async function main(): Promise<number> {
     apiKey,
     upstreamBaseUrl: baseUrl,
     adapters: ADAPTERS,
+    graders,
     // Judges folgen in Etappe C; bis dahin keine geplanten Judgekosten
     planned: { judge_eur: 0, setup_eur: 0 },
     outRoot: resolve(values.out),
