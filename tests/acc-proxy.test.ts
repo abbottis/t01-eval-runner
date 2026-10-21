@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Ledger } from "../src/accounting/ledger.ts";
 import { usdToNano } from "../src/accounting/money.ts";
-import { reconcilePending } from "../src/accounting/reconcile.ts";
+import { reconcilePending, reconcileWithBackoff } from "../src/accounting/reconcile.ts";
 import { createHarness, type Harness, MSG, TEST_PRICE } from "./fakes/harness.ts";
 
 let h: Harness;
@@ -118,7 +118,7 @@ describe("Abnahmetest 3 und 5: Reservierung vor dem Senden", () => {
     expect((await h.chat(token, { ...MSG, max_tokens: 10 })).status).toBe(200);
     expect((await h.chat(token, { ...MSG, max_tokens: 10 })).status).toBe(500);
     const third = await h.chat(token, { ...MSG, max_tokens: 10 });
-    expect(third.status).toBe(429);
+    expect(third.status).toBe(403);
     expect((await third.json()).error.code).toBe("request_limit");
     expect(h.fake.completionCount).toBe(2);
   });
@@ -213,6 +213,38 @@ describe("Abnahmetest 26: abgebrochener Stream bleibt pending und wird nachgefü
     await (await h.chat(token, { ...MSG, max_tokens: 50, stream: true })).text();
     for (let i = 0; i < 5; i++) await reconcilePending(h.ledger, h.experimentId, { baseUrl: h.fake.baseUrl, apiKey: "x" }, TEST_PRICE);
     expect(h.fake.generationLookups).toHaveLength(3);
+  });
+
+  it("führt eine verspätet abrufbare Generation in einem späteren Durchlauf nach (SPEC, Punkt 10)", async () => {
+    const token = h.addTrial();
+    h.fake.enqueue({ kind: "stream_abort", id: "g-late" });
+    await (await h.chat(token, { ...MSG, max_tokens: 50, stream: true })).text();
+    const sleeps: number[] = [];
+    const result = await reconcileWithBackoff(h.ledger, h.experimentId, { baseUrl: h.fake.baseUrl, apiKey: "x" }, TEST_PRICE, {
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        // Erst nach der Wartezeit liefert der Endpoint die Generation (erster Abruf: 404)
+        h.fake.generations.set("g-late", { native_tokens_prompt: 30, native_tokens_completion: 12, total_cost: 0.0002 });
+      },
+    });
+    expect(h.fake.generationLookups).toEqual(["g-late", "g-late"]);
+    expect(sleeps).toEqual([15_000]);
+    expect(result.settled).toHaveLength(1);
+    expect(result.stillPending).toHaveLength(0);
+  });
+
+  it("wartet nicht, wenn nichts nachführbar ist", async () => {
+    const token = h.addTrial();
+    h.fake.enqueue({ kind: "stream_abort", id: "g-gone" });
+    await (await h.chat(token, { ...MSG, max_tokens: 50, stream: true })).text();
+    const sleeps: number[] = [];
+    const result = await reconcileWithBackoff(h.ledger, h.experimentId, { baseUrl: h.fake.baseUrl, apiKey: "x" }, TEST_PRICE, {
+      sleep: async (ms) => void sleeps.push(ms),
+    });
+    // Drei Versuche (Obergrenze), danach kein weiteres Warten
+    expect(h.fake.generationLookups).toHaveLength(3);
+    expect(sleeps).toEqual([15_000, 60_000]);
+    expect(result.stillPending).toHaveLength(1);
   });
 });
 

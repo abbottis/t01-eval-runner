@@ -74,6 +74,18 @@ describe("Abnahmetest 41: Suite nur über Vertrag laden", () => {
     await expect(loadSuite({ dir, lock })).rejects.toThrow(/Prüfsumme weicht ab: inputs\/a2-daten.csv/);
   });
 
+  it("lädt einen Höchstwert je Request unter dem Outputrahmen und lehnt einen zu hohen ab", async () => {
+    const setPerRequest = (v: number) =>
+      editManifest((m) => {
+        ((m.tasks as Array<{ limits: Record<string, number> }>)[0]!.limits).max_output_tokens_per_request = v;
+      });
+    await setPerRequest(4000);
+    const suite = await loadSuite({ dir, devMode: true });
+    expect(suite.manifest.tasks[0]!.limits.max_output_tokens_per_request).toBe(4000);
+    await setPerRequest(16_000); // gleich dem Trialrahmen: kein Platz für einen Retry
+    await expect(loadSuite({ dir, devMode: true })).rejects.toThrow(/max_output_tokens_per_request/);
+  });
+
   it("stoppt bei fehlender Datei", async () => {
     await rm(join(dir, "rubrics/a6.json"));
     await expect(loadSuite({ dir, devMode: true })).rejects.toThrow(/A6: Datei fehlt: rubrics\/a6.json/);

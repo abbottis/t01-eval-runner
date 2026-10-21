@@ -60,3 +60,36 @@ export async function reconcilePending(
   }
   return result;
 }
+
+/**
+ * Abstände der Nachführungsdurchläufe. OpenRouter lieferte in A.4 für die erste Generation eines
+ * Laufs über rund 10 s nur 404, spätere sofort (SPEC, Punkt 10); daher gestaffelt bis etwa 75 s.
+ * Die Zahl der Versuche bleibt durch MAX_RECONCILE_ATTEMPTS begrenzt.
+ */
+export const RECONCILE_DELAYS_MS = [0, 15_000, 60_000] as const;
+
+/**
+ * Führt offene Requests in gestaffelten Durchläufen nach, bis nichts mehr nachführbar ist oder die
+ * Versuche aufgebraucht sind. Für den Abschluss eines Laufs, nicht für den laufenden Trial.
+ */
+export async function reconcileWithBackoff(
+  ledger: Ledger,
+  experimentId: string,
+  upstream: { baseUrl: string; apiKey: string; fetchImpl?: typeof fetch },
+  price: RoutePrice,
+  opts: { delaysMs?: readonly number[]; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+): Promise<ReconcileResult> {
+  const delays = opts.delaysMs ?? RECONCILE_DELAYS_MS;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const settled: string[] = [];
+  for (const delay of delays) {
+    // Nur warten, wenn es noch einen offenen Fall mit Generation-ID und freien Versuchen gibt
+    const open = ledger
+      .listPending(experimentId)
+      .filter((r) => r.generation_id && r.reconcile_attempts < MAX_RECONCILE_ATTEMPTS);
+    if (open.length === 0) break;
+    if (delay > 0) await sleep(delay);
+    settled.push(...(await reconcilePending(ledger, experimentId, upstream, price, opts.now)).settled);
+  }
+  return { settled, stillPending: ledger.listPending(experimentId).map((r) => r.request_id) };
+}

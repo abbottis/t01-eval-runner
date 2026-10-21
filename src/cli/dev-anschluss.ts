@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { FxRate, RoutePrice } from "../../contracts/index.ts";
 import { Ledger } from "../accounting/ledger.ts";
 import { nanoToUsd } from "../accounting/money.ts";
-import { reconcilePending } from "../accounting/reconcile.ts";
+import { reconcileWithBackoff } from "../accounting/reconcile.ts";
 import { normalizeOpenRouterGeneration } from "../accounting/usage.ts";
 import { createPiTrialSession } from "../pi/trial-session.ts";
 import { ModelProxy } from "../proxy/server.ts";
@@ -26,6 +26,8 @@ import { readProviderKey } from "./read-provider-key.ts";
  */
 
 const OPENROUTER = "https://openrouter.ai/api/v1";
+// Abrufabstände für den Abgleich über /generation, zusammen etwa 110 s (SPEC, Punkt 10)
+const VERIFY_DELAYS_MS = [0, 5_000, 15_000, 30_000, 60_000];
 
 /** Grenzen des Dev-Experiments (Plan A.4). */
 const LIMITS = {
@@ -150,15 +152,16 @@ async function main(): Promise<number> {
   const durationMs = Date.now() - t0;
 
   // 4. Nachführung offener Requests, dann Abgleich aller Generationen über /generation
-  const reconcile = await reconcilePending(ledger, experimentId, { baseUrl: OPENROUTER, apiKey }, price);
+  const reconcile = await reconcileWithBackoff(ledger, experimentId, { baseUrl: OPENROUTER, apiKey }, price);
   const abgleich = [];
   for (const row of ledger.listRequests(experimentId)) {
     let gen = null;
     // Je Versuch HTTP-Status und Antwortform (nur Feldnamen, keine Werte) für die Fehlersuche (SPEC 10)
     const attempts: Array<{ attempt: number; http_status: number | null; content_type: string | null; shape: unknown; error: string | null }> = [];
     if (row.generation_id) {
-      for (let attempt = 1; attempt <= 4 && !gen; attempt++) {
-        if (attempt > 1) await new Promise((r) => setTimeout(r, 3_000));
+      for (let attempt = 1; attempt <= VERIFY_DELAYS_MS.length && !gen; attempt++) {
+        const delay = VERIFY_DELAYS_MS[attempt - 1]!;
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
         try {
           const r = await fetch(`${OPENROUTER}/generation?id=${encodeURIComponent(row.generation_id)}`, { headers: { authorization: `Bearer ${apiKey}` } });
           const text = await r.text();
