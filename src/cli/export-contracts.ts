@@ -1,13 +1,14 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { Profile, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
+import { GradeFile, Profile, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
 
 /** Erzeugt die JSON-Schemata in contracts/json/, damit die Suite ohne TypeScript validieren kann. */
 export const CONTRACTS = {
   "suite-manifest.v1": SuiteManifest,
   "suite-lock.v1": SuiteLock,
   "profile.v1": Profile,
+  "grade.v1": GradeFile,
 } as const;
 
 export function renderContract(schema: z.ZodType): string {

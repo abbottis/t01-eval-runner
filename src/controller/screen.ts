@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { FxRate, RoutePrice, TaskEntry, TrialStatus } from "../../contracts/index.ts";
+import type { CriterionResult, CriticalFlag, FxRate, RoutePrice, TaskEntry, TrialStatus } from "../../contracts/index.ts";
 import { Ledger } from "../accounting/ledger.ts";
 import { reconcileWithBackoff } from "../accounting/reconcile.ts";
 import { planScreen, type ScreenPlan } from "../budget/preflight.ts";
@@ -53,10 +53,23 @@ export interface TaskAdapter {
 export interface GradeResult {
   pass: boolean | null;
   detail?: string;
+  /** Punktesumme und Bestehensregel (Konzept 6); fehlt bei Gradern ohne Rubrik */
+  score?: {
+    total: number;
+    max_points: number;
+    pass_threshold: number;
+    open_criteria: string[];
+    unaccounted_points: number;
+    critical: Array<{ id: string; source: "deterministic" | "judge" }>;
+  };
+  /** Einzelkriterien und kritische Flags für den Ergebnisdatensatz (Konzept 8, Ergebnisdatensatz) */
+  criteria?: CriterionResult[];
+  critical_flags?: CriticalFlag[];
 }
 
 export interface Grader {
-  grade(input: { task: TaskEntry; suiteDir: string; workDir: string }): Promise<GradeResult>;
+  /** deadlineMs: globale Deadline des Experiments; Grader-Zeitlimits enden spätestens dort (Konzept 8.1) */
+  grade(input: { task: TaskEntry; suiteDir: string; workDir: string; deadlineMs?: number }): Promise<GradeResult>;
 }
 
 export interface TrialRecord {
@@ -136,6 +149,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
 
   const ledger = new Ledger(join(outDir, "ledger.sqlite"));
   let stopReason: string | null = null;
+  let globalDeadline = Number.POSITIVE_INFINITY;
   try {
     if (blockers.length) {
       stopReason = `nicht gestartet: ${blockers.join("; ")}`;
@@ -160,6 +174,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     });
     const proxyUrl = await proxy.listen();
     const experimentDeadline = startMs + profile.experiment.active_deadline_screen_minutes * 60_000;
+    globalDeadline = startMs + profile.experiment.active_deadline_total_minutes * 60_000;
 
     try {
       // Seriell: Teil der Kostenkontrolle (concurrency 1)
@@ -261,7 +276,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       return;
     }
     try {
-      rec.grade = await grader.grade({ task, suiteDir: opts.suiteDir, workDir });
+      rec.grade = await grader.grade({ task, suiteDir: opts.suiteDir, workDir, deadlineMs: globalDeadline });
       rec.status = rec.grade.pass === null ? "pending_review" : rec.grade.pass ? "passed" : "failed";
       rec.reason = rec.grade.detail ?? null;
     } catch (e) {

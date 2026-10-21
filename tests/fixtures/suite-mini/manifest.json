@@ -3,29 +3,74 @@
   "suite_id": "t01-dev-fixture",
   "suite_version": "0.0.0-dev",
   "runner_api": 1,
-  "tested_runner_versions": ["0.0.0"],
+  "tested_runner_versions": [
+    "0.0.0"
+  ],
+  "scoring": {
+    "max_points": 20,
+    "pass_threshold": 16
+  },
   "tasks": [
     {
       "task_id": "A2",
       "title": "Platzhalter Datenanalyse",
       "area": "knowledge_work",
       "runtime": "pi",
-      "briefing": { "path": "briefings/a2.md", "sha256": "b6082638af8cdd2d8db594988fc80a56b0907efef88c3e3ebe544005cce02b50" },
-      "inputs": [{ "path": "inputs/a2-daten.csv", "sha256": "82bc1e2c72c502bd5de66b842b070083d974a36813294cf22ebb3f59152214e7" }],
-      "rubric": { "path": "rubrics/a2.json", "sha256": "8a6dc2fc52982e37ddb36844aae16553349886eb9f9e9c8758bcf4aab11e37ce" },
-      "graders": [{ "kind": "deterministic", "entrypoint": "graders/a2.ts" }],
-      "limits": { "max_minutes": 5, "max_requests": 6, "max_input_tokens": 40000, "max_output_tokens": 16000 }
+      "briefing": {
+        "path": "briefings/a2.md",
+        "sha256": "b6082638af8cdd2d8db594988fc80a56b0907efef88c3e3ebe544005cce02b50"
+      },
+      "inputs": [
+        {
+          "path": "inputs/a2-daten.csv",
+          "sha256": "82bc1e2c72c502bd5de66b842b070083d974a36813294cf22ebb3f59152214e7"
+        }
+      ],
+      "rubric": {
+        "path": "rubrics/a2.json",
+        "sha256": "8a6dc2fc52982e37ddb36844aae16553349886eb9f9e9c8758bcf4aab11e37ce"
+      },
+      "graders": [
+        {
+          "kind": "deterministic",
+          "entrypoint": "graders/a2.ts",
+          "timeout_seconds": 60
+        }
+      ],
+      "limits": {
+        "max_minutes": 5,
+        "max_requests": 6,
+        "max_input_tokens": 40000,
+        "max_output_tokens": 16000
+      }
     },
     {
       "task_id": "A6",
       "title": "Platzhalter Bugfix",
       "area": "technical",
       "runtime": "pi_container",
-      "briefing": { "path": "briefings/a6.md", "sha256": "b6082638af8cdd2d8db594988fc80a56b0907efef88c3e3ebe544005cce02b50" },
+      "briefing": {
+        "path": "briefings/a6.md",
+        "sha256": "b6082638af8cdd2d8db594988fc80a56b0907efef88c3e3ebe544005cce02b50"
+      },
       "inputs": [],
-      "rubric": { "path": "rubrics/a6.json", "sha256": "8a6dc2fc52982e37ddb36844aae16553349886eb9f9e9c8758bcf4aab11e37ce" },
-      "graders": [{ "kind": "deterministic", "entrypoint": "graders/a6.ts" }],
-      "limits": { "max_minutes": 10, "max_requests": 20, "max_input_tokens": 120000, "max_output_tokens": 30000 }
+      "rubric": {
+        "path": "rubrics/a6.json",
+        "sha256": "8a6dc2fc52982e37ddb36844aae16553349886eb9f9e9c8758bcf4aab11e37ce"
+      },
+      "graders": [
+        {
+          "kind": "deterministic",
+          "entrypoint": "graders/a6.ts",
+          "timeout_seconds": 60
+        }
+      ],
+      "limits": {
+        "max_minutes": 10,
+        "max_requests": 20,
+        "max_input_tokens": 120000,
+        "max_output_tokens": 30000
+      }
     }
   ]
 }
