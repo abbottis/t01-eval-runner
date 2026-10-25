@@ -19,6 +19,13 @@ export const TaskLimits = z.object({
   max_input_tokens: z.number().int().positive(),
   // Summe aller Outputs eines Trials einschließlich Reasoning
   max_output_tokens: z.number().int().positive(),
+  // Höchstwert je Modellaufruf. Muss unter max_output_tokens liegen, damit nach einem offenen
+  // 5xx-Request (volle Reservierung bleibt) ein Retry Platz hat (Runner-SPEC, Punkt 6).
+  // Fehlt der Wert, nimmt der Runner einen festen Anteil des Trialrahmens; beides gilt für alle Kandidaten gleich.
+  max_output_tokens_per_request: z.number().int().positive().optional(),
+}).refine((l) => l.max_output_tokens_per_request === undefined || l.max_output_tokens_per_request < l.max_output_tokens, {
+  message: "max_output_tokens_per_request muss kleiner als max_output_tokens sein",
+  path: ["max_output_tokens_per_request"],
 });
 
 export const GraderRef = z.object({

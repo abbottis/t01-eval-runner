@@ -8,3 +8,5 @@ runs/
 # Keine Schlüssel im Repo
 .env
 .env.*
+# macOS-Metadaten
+.DS_Store

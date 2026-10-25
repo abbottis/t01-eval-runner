@@ -64,6 +64,24 @@ describe("Abnahmetest 25: Pi-Retries im Kostenbuch", () => {
     expect(JSON.stringify(session.messages.at(-1))).toContain("request_limit");
   });
 
+  it("wiederholt einen kontrollierten Stopp des Proxys nicht (SPEC, Punkt 11)", async () => {
+    const token = h.addTrial({ trial_id: "t-stop", max_requests: 1 });
+    h.fake.enqueue({ kind: "stream", id: "gen-1", usage: usage(50, 5), content: ["eins"] });
+    const session = await startPi(token, 1);
+    const retries: unknown[] = [];
+    session.subscribe((e: { type: string }) => {
+      if (e.type === "auto_retry_start") retries.push(e);
+    });
+    await session.prompt("Erste Frage");
+    await session.prompt("Zweite Frage"); // Requestlimit erreicht: Proxy antwortet 403
+
+    expect(retries).toHaveLength(0);
+    expect(h.fake.completionCount).toBe(1);
+    const last = JSON.stringify(session.messages.at(-1));
+    expect(last).toContain("403");
+    expect(last).toContain("request_limit");
+  });
+
   it("macht ohne Session-Retry genau einen Request: keine unsichtbaren HTTP-Wiederholungen in pi-ai", async () => {
     const token = h.addTrial();
     h.fake.enqueue(ERR_503, ERR_503, ERR_503);

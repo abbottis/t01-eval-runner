@@ -99,7 +99,7 @@ export class ModelProxy {
     const remainingOut = this.opts.ledger.remainingOutputTokens(trialId);
     const maxTokens = Math.min(requestedMaxTokens ?? remainingOut, remainingOut);
     if (maxTokens <= 0) {
-      return sendError(res, 429, "output_limit", "Outputrahmen des Trials ist ausgeschöpft");
+      return sendError(res, STOP_STATUS, "output_limit", "Outputrahmen des Trials ist ausgeschöpft");
     }
     if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
 
@@ -115,7 +115,7 @@ export class ModelProxy {
       dropped_params: dropped,
     });
     if (!reservation.ok) {
-      const status = reservation.code.startsWith("budget") ? 402 : 429;
+      const status = reservation.code.startsWith("budget") ? 402 : STOP_STATUS;
       return sendError(res, status, reservation.code, reservation.message);
     }
     const requestId = reservation.request_id;
@@ -251,6 +251,13 @@ function readBody(req: IncomingMessage): Promise<string> {
     req.on("error", reject);
   });
 }
+
+/**
+ * Kontrollierte Stopps (Trialgrenzen, Deadline, Experimentstopp) sind endgültig. 429 würde Pi und
+ * andere Clients zu einem Retry verleiten (SPEC, Punkt 11); 403 gilt als nicht wiederholbar.
+ * Budgetablehnungen bleiben 402.
+ */
+export const STOP_STATUS = 403;
 
 function sendError(res: ServerResponse, status: number, code: string, message: string): void {
   res.writeHead(status, { "content-type": "application/json" });
