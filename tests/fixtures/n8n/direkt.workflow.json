@@ -1,0 +1,184 @@
+{
+  "name": "t01 Direktversuch",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "t01-direkt",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "name": "Start",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "t01-direkt"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://openrouter.ai/api/v1/models",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "name": "Direkt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "t01text",
+              "name": "text",
+              "value": "={{ $json.error ? JSON.stringify($json.error) : 'DIREKT_ERREICHBAR' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Fehler",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "text",
+        "options": {
+          "fileName": "direkt.txt"
+        }
+      },
+      "name": "Als Datei",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "/data/output/direkt.txt",
+        "options": {}
+      },
+      "name": "Schreiben",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "__T01_PROXY_BASE_URL__/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-t01-stage-id",
+              "value": "stufe-1"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ messages: [{ role: 'user', content: 'Hallo' }], max_tokens: $('Start').item.json.body.params.max_output_tokens_per_request }) }}",
+        "options": {}
+      },
+      "name": "Proxy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t01-proxy",
+          "name": "t01-proxy"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Direkt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Direkt": {
+      "main": [
+        [
+          {
+            "node": "Fehler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fehler": {
+      "main": [
+        [
+          {
+            "node": "Als Datei",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Als Datei": {
+      "main": [
+        [
+          {
+            "node": "Schreiben",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schreiben": {
+      "main": [
+        [
+          {
+            "node": "Proxy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -44,6 +44,9 @@ export const TaskEntry = z.object({
   rubric: FileRef,
   graders: z.array(GraderRef).min(1),
   limits: TaskLimits,
+  // Nur runtime n8n: fester Workflow (n8n-Export-JSON) mit genau einem Webhook-Node als Start und dem
+  // Platzhalter __T01_PROXY_BASE_URL__ in den HTTP-Request-Nodes; der Runner ersetzt ihn je Trial.
+  workflow: FileRef.optional(),
 });
 
 export const SuiteManifest = z
@@ -64,6 +67,9 @@ export const SuiteManifest = z
         ctx.addIssue({ code: "custom", message: `Task-ID doppelt: ${t.task_id}`, path: ["tasks"] });
       }
       seen.add(t.task_id);
+      if (t.runtime === "n8n" && !t.workflow) {
+        ctx.addIssue({ code: "custom", message: `${t.task_id}: runtime n8n braucht workflow`, path: ["tasks"] });
+      }
     }
   });
 
