@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CriterionResult, CriticalFlag, FxRate, RoutePrice, TaskEntry, TrialStatus } from "../../contracts/index.ts";
 import { Ledger } from "../accounting/ledger.ts";
+import { checkGenerations, type GenerationCheckResult } from "../accounting/generation-check.ts";
 import { reconcileWithBackoff } from "../accounting/reconcile.ts";
 import { planScreen, type ScreenPlan } from "../budget/preflight.ts";
 import { piMaxTokensPerRequest } from "../pi/trial-session.ts";
@@ -92,6 +93,8 @@ export interface ScreenResult {
   stop_reason: string | null;
   plan: ScreenPlan;
   coverage: { planned: number; started: number; completed: number; passed: number };
+  /** Stichprobenabgleich gegen /generation (SPEC 10); Einzelheiten in generation-check.json. null: nicht gelaufen */
+  generation_check: Omit<GenerationCheckResult, "rows"> | null;
   trials: TrialRecord[];
 }
 
@@ -117,6 +120,8 @@ export interface ScreenOptions {
   fetchImpl?: typeof fetch;
   /** Wartezeit der Nachführung; in Tests ersetzt. */
   reconcileSleep?: (ms: number) => Promise<void>;
+  /** Stichprobenabgleich gegen /generation nach dem Lauf; Standard an (SPEC 10). */
+  generationCheck?: boolean;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -150,6 +155,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
   const ledger = new Ledger(join(outDir, "ledger.sqlite"));
   let stopReason: string | null = null;
   let globalDeadline = Number.POSITIVE_INFINITY;
+  let generationCheck: ScreenResult["generation_check"] = null;
   try {
     if (blockers.length) {
       stopReason = `nicht gestartet: ${blockers.join("; ")}`;
@@ -203,6 +209,19 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       ...(opts.reconcileSleep ? { sleep: opts.reconcileSleep } : {}),
       now,
     });
+    // Nur lesender Abgleich; ein Fehler hier ändert kein Trialergebnis
+    if (opts.generationCheck !== false) {
+      try {
+        const check = await checkGenerations(ledger, experimentId, { baseUrl: opts.upstreamBaseUrl, apiKey: opts.apiKey, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) }, {
+          ...(opts.reconcileSleep ? { sleep: opts.reconcileSleep } : {}),
+        });
+        await writeFile(join(outDir, "generation-check.json"), `${JSON.stringify(check, null, 2)}\n`);
+        const { rows: _rows, ...summary } = check;
+        generationCheck = summary;
+      } catch (e) {
+        await writeFile(join(outDir, "generation-check.json"), `${JSON.stringify({ error: (e as Error).message }, null, 2)}\n`);
+      }
+    }
     return await finish();
   } finally {
     ledger.close();
@@ -300,6 +319,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         completed: records.filter((r) => ["passed", "failed", "pending_review"].includes(r.status)).length,
         passed: records.filter((r) => r.status === "passed").length,
       },
+      generation_check: generationCheck,
       trials: records,
     };
     await writeFile(join(outDir, "results.json"), `${JSON.stringify(result, null, 2)}\n`);

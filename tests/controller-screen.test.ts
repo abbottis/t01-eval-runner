@@ -84,6 +84,8 @@ describe("Teststeuerung: Screen", () => {
     expect(res.started).toBe(true);
     expect(res.trials.map((t) => [t.task_id, t.status])).toEqual([["A2", "passed"], ["A6", "passed"]]);
     expect(res.coverage).toEqual({ planned: 2, started: 2, completed: 2, passed: 2 });
+    // Stichprobenabgleich gegen /generation läuft nach dem Lauf mit (SPEC 10); der Fake kennt keine Generationen
+    expect(res.generation_check).toMatchObject({ checked: 2, unavailable: 2 });
     // Höchstwert je Request: Standardanteil 25 % des Trialrahmens (A2: 16 000 → 4000)
     expect(pi.contexts[0]!.maxOutputTokensPerRequest).toBe(4000);
     expect(fake.requests.filter((r) => r.path.endsWith("/chat/completions")).map((r) => r.body.max_tokens)).toEqual([4000, 7500]);
