@@ -26,6 +26,25 @@
         "minLength": 1
       }
     },
+    "scoring": {
+      "type": "object",
+      "properties": {
+        "max_points": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pass_threshold": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "max_points",
+        "pass_threshold"
+      ],
+      "additionalProperties": false
+    },
     "tasks": {
       "minItems": 1,
       "type": "array",
@@ -129,6 +148,11 @@
                 "entrypoint": {
                   "type": "string",
                   "minLength": 1
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
                 }
               },
               "required": [
@@ -214,6 +238,7 @@
     "suite_version",
     "runner_api",
     "tested_runner_versions",
+    "scoring",
     "tasks"
   ],
   "additionalProperties": false

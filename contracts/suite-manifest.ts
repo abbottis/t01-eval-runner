@@ -28,10 +28,28 @@ export const TaskLimits = z.object({
   path: ["max_output_tokens_per_request"],
 });
 
-export const GraderRef = z.object({
-  kind: z.enum(["deterministic", "judge"]),
-  entrypoint: RelPath,
-});
+export const GraderRef = z
+  .object({
+    kind: z.enum(["deterministic", "judge"]),
+    entrypoint: RelPath,
+    // Höchstlaufzeit des Graderprozesses; der Runner kürzt sie auf die verbleibende globale Deadline (Konzept 8.1)
+    timeout_seconds: z.number().int().positive().optional(),
+  })
+  .refine((g) => g.kind !== "deterministic" || g.timeout_seconds !== undefined, {
+    message: "deterministischer Grader braucht timeout_seconds",
+    path: ["timeout_seconds"],
+  });
+
+/**
+ * Bestehensregel (Konzept 6): vorläufig mindestens 16/20 ohne bestätigten kritischen Fehler.
+ * Steht versioniert in der Suite, weil sie im Pilot kalibriert und danach eingefroren wird.
+ */
+export const Scoring = z
+  .object({
+    max_points: z.number().int().positive(),
+    pass_threshold: z.number().positive(),
+  })
+  .refine((s) => s.pass_threshold <= s.max_points, { message: "pass_threshold darf max_points nicht übersteigen", path: ["pass_threshold"] });
 
 export const TaskEntry = z.object({
   task_id: TaskId,
@@ -58,6 +76,7 @@ export const SuiteManifest = z
     runner_api: z.number().int().positive(),
     // Mindestens eine tatsächlich geprüfte Runner-Version (Konzept 12.3)
     tested_runner_versions: z.array(z.string().min(1)),
+    scoring: Scoring,
     tasks: z.array(TaskEntry).min(1),
   })
   .superRefine((m, ctx) => {
@@ -75,3 +94,5 @@ export const SuiteManifest = z
 
 export type SuiteManifest = z.infer<typeof SuiteManifest>;
 export type TaskEntry = z.infer<typeof TaskEntry>;
+export type GraderRef = z.infer<typeof GraderRef>;
+export type Scoring = z.infer<typeof Scoring>;
