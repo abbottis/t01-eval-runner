@@ -1,4 +1,4 @@
-import type { FxRate, RoutePrice, TaskEntry } from "../../contracts/index.ts";
+import type { FxRate, JudgePair, RoutePrice, TaskEntry } from "../../contracts/index.ts";
 import type { BudgetConfig } from "../../contracts/profile.ts";
 import type { z } from "zod";
 import { perToken } from "../accounting/usage.ts";
@@ -32,6 +32,32 @@ export function taskWorstCaseUsd(task: TaskEntry, price: RoutePrice): number {
   const l = task.limits;
   const inputRate = Math.max(perToken(price, "input"), perToken(price, "cache_write"), perToken(price, "cache_read"));
   return l.max_input_tokens * inputRate + l.max_output_tokens * perToken(price, "output") + l.max_requests * price.request_fee;
+}
+
+/**
+ * Worst-Case der Judgekosten (Etappe C.1): je Aufgabe mit Judge-Grader beide Judges, je Judge höchstens
+ * `attempts` Aufrufe mit vollen Grenzen. Fehlt ein Judgetarif, wird nicht gestartet.
+ */
+export function judgeWorstCaseUsd(
+  tasks: TaskEntry[],
+  pair: JudgePair | undefined,
+  prices: Record<string, RoutePrice>,
+  attempts: number,
+): { usd: number; missing_prices: string[] } {
+  const judged = tasks.filter((t) => t.graders.some((g) => g.kind === "judge"));
+  if (!judged.length || !pair) return { usd: 0, missing_prices: [] };
+  let perTrial = 0;
+  const missing: string[] = [];
+  for (const j of pair.judges) {
+    const price = prices[j.judge_id];
+    if (!price) {
+      missing.push(j.judge_id);
+      continue;
+    }
+    const inputRate = Math.max(perToken(price, "input"), perToken(price, "cache_write"), perToken(price, "cache_read"));
+    perTrial += attempts * (j.limits.max_input_tokens * inputRate + j.limits.max_output_tokens * perToken(price, "output") + price.request_fee);
+  }
+  return { usd: perTrial * judged.length, missing_prices: missing };
 }
 
 /**

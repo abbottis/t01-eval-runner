@@ -38,7 +38,7 @@ export class DockerGraderRunner implements GraderRunner {
       "--mount", `type=bind,src=${spec.outDir},dst=${GRADER_OUT_DIR}`,
       "--workdir", "/tmp",
       this.opts.image ?? PI_NODE_IMAGE,
-      "node", ...graderArgs(spec.entrypoint, spec.taskId),
+      "node", ...graderArgs(spec.entrypoint, spec.taskId, spec.outFile),
     ];
     let timedOut = false;
     const timer = setTimeout(() => {

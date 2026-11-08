@@ -35,7 +35,8 @@ export interface TrialSummary {
   trial_id: string;
   task_id: string;
   role: Role;
-  status: TrialStatus;
+  /** null bei Judge-Einträgen: Sie haben keinen eigenen Trialstatus, ihr Urteil steht beim Kandidatentrial */
+  status: TrialStatus | null;
   requests: number;
   input_tokens: number | null;
   output_tokens: number | null;
@@ -57,6 +58,22 @@ export interface ReportData {
     stop_reason: string | null;
   };
   status_counts: Record<TrialStatus, number>;
+  /**
+   * Erfolgszahlen (Konzept 6.2, Abnahmetest 39): Solange eine Bestehensentscheidung offen ist, sind Quote und
+   * Kosten je Erfolg vorläufig; offene Fälle zählen weder als Erfolg noch als Misserfolg.
+   */
+  outcome: {
+    passed: number;
+    failed: number;
+    pending_review: number;
+    /** Bestanden / abgeschlossen bewertete; null, solange ein Fall offen ist */
+    success_rate: number | null;
+    /** Untergrenze bei offenen Fällen: bestanden / (bestanden + nicht bestanden + offen); nur zur Orientierung */
+    success_rate_provisional_min: number | null;
+    /** Kandidatenkosten je Erfolg in USD; null bei offenen Fällen oder ohne Erfolg */
+    cost_per_success_usd: number | null;
+    final: boolean;
+  };
   trials: TrialSummary[];
   requests: RequestRow[];
 }
@@ -104,7 +121,7 @@ export function buildReport(
       trial_id: t.trial_id,
       task_id: t.task_id,
       role: t.role,
-      status: trialStatuses[t.trial_id] ?? "not_run",
+      status: t.role === "candidate" ? (trialStatuses[t.trial_id] ?? "not_run") : null,
       requests: rows.length,
       // Solange ein Request offen ist, ist die Summe unbekannt
       input_tokens: open ? null : sumOrNull(settled.map((r) => r.input_tokens)),
@@ -118,7 +135,21 @@ export function buildReport(
   });
 
   const status_counts = { passed: 0, failed: 0, limit_stopped: 0, infra_error: 0, not_run: 0, pending_review: 0 } as Record<TrialStatus, number>;
-  for (const t of trialSummaries) status_counts[t.status]++;
+  for (const t of trialSummaries) if (t.status) status_counts[t.status]++;
+  const passed = status_counts.passed;
+  const decided = passed + status_counts.failed;
+  const pending = status_counts.pending_review;
+  const candidateCost = trialSummaries.filter((t) => t.role === "candidate").map((t) => t.cost_usd);
+  const candidateUsd = candidateCost.some((c) => c === null) ? null : candidateCost.reduce<number>((a, b) => a + (b ?? 0), 0);
+  const outcome: ReportData["outcome"] = {
+    passed,
+    failed: status_counts.failed,
+    pending_review: pending,
+    success_rate: pending === 0 && decided > 0 ? passed / decided : null,
+    success_rate_provisional_min: pending > 0 ? passed / (decided + pending) : null,
+    cost_per_success_usd: pending === 0 && passed > 0 && candidateUsd !== null ? candidateUsd / passed : null,
+    final: pending === 0,
+  };
 
   return {
     manifest,
@@ -137,6 +168,7 @@ export function buildReport(
       stop_reason: e.halted_reason,
     },
     status_counts,
+    outcome,
     trials: trialSummaries,
     requests,
   };
@@ -181,15 +213,19 @@ export function renderMarkdown(data: ReportData): string {
   out.push(`| **gesamt** | ${fmt(b.total.limit_usd)} | ${fmt(b.total.settled_usd)} | ${fmt(b.total.open_usd)} | ${fmt(b.total.remaining_usd)} |`, "");
   out.push(`Abgerechnet ${b.total.settled_eur.toFixed(4)} EUR, offen ${b.total.open_eur.toFixed(4)} EUR. Stoppgrund: ${b.stop_reason ?? "keiner"}.`, "");
   out.push("## Trials", "");
+  const o = data.outcome;
+  const rate = o.success_rate !== null ? `${(o.success_rate * 100).toFixed(1)} %` : o.success_rate_provisional_min !== null ? `vorläufig, mindestens ${(o.success_rate_provisional_min * 100).toFixed(1)} % bei ${o.pending_review} offenen Fällen` : "unbekannt";
+  out.push(`Erfolge: bestanden ${o.passed}, nicht bestanden ${o.failed}, offen ${o.pending_review}. Quote: ${rate}. Kosten je Erfolg: ${o.cost_per_success_usd !== null ? `${o.cost_per_success_usd.toFixed(6)} USD` : o.final ? "unbekannt" : "vorläufig, keine endgültige Zahl"}.`, "");
   out.push(
     `Status: ${Object.entries(data.status_counts).map(([k, v]) => `${k} ${v}`).join(", ")}`,
     "",
     "| Trial | Aufgabe | Rolle | Status | Requests | Input | Output | Reasoning | Reasoning aufgebraucht | Kosten USD | offen | Kostenquelle |",
     "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
   );
+
   for (const t of data.trials) {
     out.push(
-      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${t.reasoning_exhausted} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
+      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status ?? "-"} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${t.reasoning_exhausted} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
     );
   }
   out.push("");

@@ -75,6 +75,17 @@ export async function loadSuite(opts: LoadSuiteOptions): Promise<LoadedSuite> {
     }
   }
 
+  for (const j of manifest.judges?.judges ?? []) {
+    let actual: string;
+    try {
+      actual = await sha256File(join(dir, j.prompt.path));
+    } catch {
+      issues.push(`Judge ${j.judge_id}: Prompt fehlt: ${j.prompt.path}`);
+      continue;
+    }
+    if (actual !== j.prompt.sha256) issues.push(`Judge ${j.judge_id}: Prüfsumme weicht ab: ${j.prompt.path}`);
+  }
+
   const pkgHash = await packageSha256(dir);
   if (lock) {
     if (lock.suite_id !== manifest.suite_id) {

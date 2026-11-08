@@ -4,12 +4,16 @@ import type { CriterionResult, CriticalFlag, FxRate, RoutePrice, TaskEntry, Tria
 import { Ledger } from "../accounting/ledger.ts";
 import { checkGenerations, type GenerationCheckResult } from "../accounting/generation-check.ts";
 import { reconcileWithBackoff } from "../accounting/reconcile.ts";
-import { planScreen, type ScreenPlan } from "../budget/preflight.ts";
+import { judgeWorstCaseUsd, planScreen, type ScreenPlan } from "../budget/preflight.ts";
+import type { JudgedScore } from "../grading/aggregate.ts";
+import { type JudgePanel, type JudgeVoteResult, MAX_JUDGE_ATTEMPTS } from "../grading/judge.ts";
 import { piMaxTokensPerRequest } from "../pi/trial-session.ts";
 import type { ResolvedProfile } from "../profile/load.ts";
 import { DEFAULT_REASONING_SHARE } from "../proxy/params.ts";
 import { ModelProxy } from "../proxy/server.ts";
 import { buildReport, type RunManifest, writeReport } from "../reporting/report.ts";
+import { buildReviewList, renderReviewMarkdown } from "../reporting/review.ts";
+import { ProxyJudgePanel } from "./judge-panel.ts";
 import type { LoadedSuite } from "../suite/load.ts";
 
 /**
@@ -67,11 +71,24 @@ export interface GradeResult {
   /** Einzelkriterien und kritische Flags für den Ergebnisdatensatz (Konzept 8, Ergebnisdatensatz) */
   criteria?: CriterionResult[];
   critical_flags?: CriticalFlag[];
+  /** Judge-Bewertung (Konzept 6.2): beide Stimmen roh, Zusammenführung, Prüfstatus, Paar- und Promptversion */
+  judging?: JudgingRecord;
+}
+
+export interface JudgingRecord {
+  pair_id: string | null;
+  pair_version: string | null;
+  /** Prüfsummen der Judgeprompts in Manifest-Reihenfolge = Promptversionen */
+  prompt_sha256: string[];
+  /** Grund, warum keine Judges aufgerufen wurden (z. B. Ergebnis steht deterministisch fest) */
+  skipped: string | null;
+  votes: JudgeVoteResult[];
+  result: JudgedScore;
 }
 
 export interface Grader {
   /** deadlineMs: globale Deadline des Experiments; Grader-Zeitlimits enden spätestens dort (Konzept 8.1) */
-  grade(input: { task: TaskEntry; suiteDir: string; workDir: string; deadlineMs?: number }): Promise<GradeResult>;
+  grade(input: { task: TaskEntry; suiteDir: string; workDir: string; deadlineMs?: number; trialId?: string; judges?: JudgePanel }): Promise<GradeResult>;
 }
 
 export interface TrialRecord {
@@ -111,8 +128,10 @@ export interface ScreenOptions {
   adapters: Partial<Record<Runtime, TaskAdapter>>;
   /** Ohne Grader bleibt die Bestehensentscheidung offen (`pending_review`). */
   graders?: Partial<Record<string, Grader>>;
-  /** Geplante Judge- und Setupkosten für die Startregel. */
+  /** Zusätzlich geplante Judge- und Setupkosten; der Worst Case der Judges aus dem Manifest kommt von selbst hinzu. */
   planned: { judge_eur: number; setup_eur: number };
+  /** Tarife der Judges je judge_id; Pflicht, sobald eine gewählte Aufgabe einen Judge-Grader hat. */
+  judgePrices?: Record<string, RoutePrice>;
   outRoot: string;
   runner: { version: string; commit: string };
   taskIds?: string[];
@@ -140,10 +159,22 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
   const allTasks = opts.suite.manifest.tasks;
   const unknown = (opts.taskIds ?? []).filter((id) => !allTasks.some((t) => t.task_id === id));
   const tasks = opts.taskIds ? allTasks.filter((t) => opts.taskIds!.includes(t.task_id)) : allTasks;
-  const plan = planScreen(tasks, opts.price, opts.fx, profile.budget, opts.planned);
+  const pair = opts.suite.manifest.judges;
+  const judgedTasks = tasks.filter((t) => t.graders.some((g) => g.kind === "judge"));
+  const judgePrices = opts.judgePrices ?? {};
+  const judgeCost = judgeWorstCaseUsd(tasks, pair, judgePrices, MAX_JUDGE_ATTEMPTS);
+  const judgeEur = opts.fx ? judgeCost.usd * opts.fx.eur_per_usd : 0;
+  const plan = planScreen(tasks, opts.price, opts.fx, profile.budget, { judge_eur: opts.planned.judge_eur + judgeEur, setup_eur: opts.planned.setup_eur });
 
   // Gründe, vor jedem Kandidatenrequest nicht zu starten (Konzept 7.4, 9, 12.3)
   const blockers = [...plan.reasons];
+  if (judgedTasks.length && pair) {
+    // Konzept 6.1: dasselbe Paar für alle Kandidaten; ist ein Kandidat selbst ein Judge-Modell, braucht die Gruppe ein anderes Paar
+    if (profile.evaluation.judge_pair !== pair.pair_id) blockers.push(`Profil verlangt Judge-Paar ${profile.evaluation.judge_pair}, Suite liefert ${pair.pair_id}`);
+    const same = pair.judges.filter((j) => j.model === profile.model.id).map((j) => j.judge_id);
+    if (same.length) blockers.push(`Kandidat ist selbst Judge-Modell (${same.join(", ")}); für die Vergleichsgruppe ein anderes Paar festlegen`);
+    if (judgeCost.missing_prices.length) blockers.push(`kein Tarif für Judge ${judgeCost.missing_prices.join(", ")}`);
+  }
   if (profile.experiment.preset !== "screen") blockers.push(`Preset ${profile.experiment.preset} wird noch nicht unterstützt (Verify folgt in Etappe D)`);
   if (unknown.length) blockers.push(`unbekannte Aufgaben: ${unknown.join(", ")}`);
   if (tasks.length === 0) blockers.push("keine Aufgabe ausgewählt");
@@ -180,6 +211,9 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       now,
     });
     const proxyUrl = await proxy.listen();
+    const judgePanel = judgedTasks.length
+      ? new ProxyJudgePanel({ ledger, proxy, proxyUrl, experimentId, runId, prices: judgePrices, deadlineMs: startMs + profile.experiment.active_deadline_total_minutes * 60_000, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) })
+      : undefined;
     const experimentDeadline = startMs + profile.experiment.active_deadline_screen_minutes * 60_000;
     globalDeadline = startMs + profile.experiment.active_deadline_total_minutes * 60_000;
 
@@ -199,14 +233,16 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
           rec.reason = stopReason;
           continue;
         }
-        await runTrial(task, rec, proxy, proxyUrl, Math.min(t0 + task.limits.max_minutes * 60_000, experimentDeadline), thinking);
+        await runTrial(task, rec, proxy, proxyUrl, Math.min(t0 + task.limits.max_minutes * 60_000, experimentDeadline), thinking, judgePanel);
       }
     } finally {
       await proxy.close();
     }
 
     // Offene Requests begrenzt nachführen; erzeugt keine neue Modellantwort
-    await reconcileWithBackoff(ledger, experimentId, { baseUrl: opts.upstreamBaseUrl, apiKey: opts.apiKey, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) }, opts.price!, {
+    const judgeByModel = new Map((pair?.judges ?? []).filter((j) => judgePrices[j.judge_id]).map((j) => [j.model, judgePrices[j.judge_id]!]));
+    const priceFor = (model: string) => (model === profile.model.id ? opts.price! : (judgeByModel.get(model) ?? opts.price!));
+    await reconcileWithBackoff(ledger, experimentId, { baseUrl: opts.upstreamBaseUrl, apiKey: opts.apiKey, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) }, priceFor, {
       ...(opts.reconcileSleep ? { sleep: opts.reconcileSleep } : {}),
       now,
     });
@@ -228,7 +264,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     ledger.close();
   }
 
-  async function runTrial(task: TaskEntry, rec: TrialRecord, proxy: ModelProxy, proxyUrl: string, deadlineMs: number, thinking: TrialContext["thinking"]): Promise<void> {
+  async function runTrial(task: TaskEntry, rec: TrialRecord, proxy: ModelProxy, proxyUrl: string, deadlineMs: number, thinking: TrialContext["thinking"], judges: JudgePanel | undefined): Promise<void> {
     const trialId = `${runId}-${task.task_id}`;
     const workDir = join(outDir, "trials", trialId, "work");
     await mkdir(workDir, { recursive: true });
@@ -296,7 +332,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       return;
     }
     try {
-      rec.grade = await grader.grade({ task, suiteDir: opts.suiteDir, workDir, deadlineMs: globalDeadline });
+      rec.grade = await grader.grade({ task, suiteDir: opts.suiteDir, workDir, deadlineMs: globalDeadline, trialId, ...(judges ? { judges } : {}) });
       rec.status = rec.grade.pass === null ? "pending_review" : rec.grade.pass ? "passed" : "failed";
       rec.reason = rec.grade.detail ?? null;
     } catch (e) {
@@ -342,6 +378,10 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       };
       const statuses = Object.fromEntries(records.filter((r) => r.trial_id).map((r) => [r.trial_id!, r.status]));
       await writeReport(outDir, buildReport(ledger, experimentId, manifest, statuses));
+      // Prüfliste (Konzept 6.2): abweichende Urteile, kritische Flags, Grenzfälle; ohne Modellaufruf
+      const review = buildReviewList(records, { current: pair ? { pair_id: pair.pair_id, pair_version: pair.pair_version, prompt_sha256: pair.judges.map((j) => j.prompt.sha256) } : null });
+      await writeFile(join(outDir, "review.json"), `${JSON.stringify(review, null, 2)}\n`);
+      await writeFile(join(outDir, "review.md"), renderReviewMarkdown(review));
     }
     return result;
   }

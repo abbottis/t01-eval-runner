@@ -17,7 +17,7 @@ export class LocalGraderRunner implements GraderRunner {
       : a.startsWith(GRADER_OUT_DIR) ? join(spec.outDir, a.slice(GRADER_OUT_DIR.length))
       : a;
     return new Promise((resolve) => {
-      const child = spawn(process.execPath, graderArgs(spec.entrypoint, spec.taskId).map(map), { stdio: ["ignore", "ignore", "pipe"] });
+      const child = spawn(process.execPath, graderArgs(spec.entrypoint, spec.taskId, spec.outFile).map(map), { stdio: ["ignore", "ignore", "pipe"] });
       let stderr = "";
       let timedOut = false;
       child.stderr.on("data", (c) => (stderr += c));

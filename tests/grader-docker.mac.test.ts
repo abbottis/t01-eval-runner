@@ -1,6 +1,6 @@
 // DockerGraderRunner (B.3): Grader isoliert im Container ohne Netz; Durchstich A6 über runScreen bis passed/failed.
 // Braucht Docker (npm run test:mac). Simulierter Provider, keine Kosten.
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -53,6 +53,20 @@ describe("DockerGraderRunner", () => {
     const res = await new DockerGraderRunner().run(await spec("graders/haengt.ts", 3_000));
     expect(res).toMatchObject({ code: null, timedOut: true });
     expect(Date.now() - t0).toBeLessThan(20_000);
+    expect(await noGraderContainers()).toBe(true);
+  });
+
+  it("schreibt Judge-Material als judge-input.json im Container ohne Netz (C.1)", async () => {
+    const artifactsDir = join(dir, "artifacts");
+    const outDir = join(dir, "out");
+    await mkdir(artifactsDir, { recursive: true });
+    await mkdir(outDir, { recursive: true });
+    await writeFile(join(artifactsDir, "artikel.md"), "Ein Artikel.\n");
+    const res = await new DockerGraderRunner().run({
+      entrypoint: "graders/a1-judge.ts", taskId: "A1", suiteDir: resolve(import.meta.dirname, "fixtures/suite-judge"), artifactsDir, outDir, timeoutMs: 60_000, outFile: "judge-input.json",
+    });
+    expect(res).toMatchObject({ code: 0, timedOut: false });
+    expect(JSON.parse(await readFile(join(outDir, "judge-input.json"), "utf8"))).toEqual({ judge_input_version: 1, task_id: "A1", material: [{ label: "Artikel", text: "Ein Artikel.\n" }] });
     expect(await noGraderContainers()).toBe(true);
   });
 

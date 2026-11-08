@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RelPath, Sha256, TaskId } from "./common.ts";
+import { CriterionId } from "./grade.ts";
 
 /**
  * Suite-Manifest v1 (Konzept 12.3): Das einzige, was der Runner aus der Suite liest.
@@ -55,6 +56,61 @@ export const Scoring = z
   })
   .refine((s) => s.pass_threshold <= s.max_points, { message: "pass_threshold darf max_points nicht übersteigen", path: ["pass_threshold"] });
 
+/**
+ * Kriterium mit Prüfart (Konzept 6.2: „Bewertungsanker und Prüfart stehen vorab im Taskmanifest“).
+ * Die Anker selbst stehen in der Rubrik der Suite.
+ */
+export const CriterionSpec = z.object({
+  id: CriterionId,
+  // deterministic: genau ein Validator der Suite urteilt; judge: beide Judges urteilen, der Runner mittelt 1:1
+  check: z.enum(["deterministic", "judge"]),
+  // 0-2: binäres Kriterium, 1 ist nicht zulässig
+  scale: z.enum(["0-1-2", "0-2"]),
+  // 0 gegen 2 auf diesem Kriterium verlangt eine menschliche Prüfung; bei fachlich entscheidenden Kriterien Pflicht
+  review_on_polar_disagreement: z.boolean(),
+});
+
+/** Grenzen je Judge-Aufruf; der Runner erlaubt höchstens zwei Aufrufe (ein Wiederholungsversuch) je Judge und Trial. */
+export const JudgeLimits = z.object({
+  max_input_tokens: z.number().int().positive(),
+  max_output_tokens: z.number().int().positive(),
+  // Reasoning-Deckel wie bei Aufgaben (SPEC, Punkt 12); fehlt er, gilt der Runner-Standard (50 %)
+  max_reasoning_share: z.number().gt(0).lt(1).optional(),
+});
+
+/** Ein Judge des festen Paares (Konzept 6.1: Modell-ID, Route, Thinking, Promptversion, Temperatur im Manifest). */
+export const JudgeConfig = z
+  .object({
+    judge_id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Kleinbuchstaben, Ziffern, Bindestrich"),
+    model: z.string().regex(/^[^\s/]+\/[^\s]+$/, "Modell-ID im Format author/model"),
+    // Modellfamilie, offen gelegt; beide Judges müssen verschiedenen Familien angehören
+    family: z.string().min(1),
+    // Feste Providerroute ohne Fallback; fehlt sie, wählt OpenRouter die Route
+    provider_order: z.array(z.string().min(1)).min(1).optional(),
+    thinking: z.enum(["standard", "off"]),
+    thinking_effort: z.string().min(1).optional(),
+    // Soweit die Route sie unterstützt; Konzept 6.1 verlangt 0
+    temperature: z.number().min(0).max(2).optional(),
+    // Systemprompt des Judges; die Prüfsumme ist zugleich die Promptversion
+    prompt: FileRef,
+    limits: JudgeLimits,
+  })
+  .refine((j) => j.thinking !== "off" || j.thinking_effort === undefined, { message: "thinking_effort ist bei thinking: off nicht zulässig", path: ["thinking_effort"] });
+
+export const JudgePair = z
+  .object({
+    pair_id: z.string().min(1),
+    // Ein Paar- oder Promptwechsel ist eine neue Graderversion (Konzept 6.1)
+    pair_version: z.string().min(1),
+    judges: z.tuple([JudgeConfig, JudgeConfig]),
+  })
+  .superRefine((p, ctx) => {
+    const [a, b] = p.judges;
+    if (a.judge_id === b.judge_id) ctx.addIssue({ code: "custom", message: "judge_id doppelt", path: ["judges"] });
+    if (a.model === b.model) ctx.addIssue({ code: "custom", message: "beide Judges nutzen dasselbe Modell", path: ["judges"] });
+    if (a.family.toLowerCase() === b.family.toLowerCase()) ctx.addIssue({ code: "custom", message: "beide Judges gehören derselben Familie an", path: ["judges"] });
+  });
+
 export const TaskEntry = z.object({
   task_id: TaskId,
   title: z.string().min(1),
@@ -69,6 +125,8 @@ export const TaskEntry = z.object({
   // Nur runtime n8n: fester Workflow (n8n-Export-JSON) mit genau einem Webhook-Node als Start und dem
   // Platzhalter __T01_PROXY_BASE_URL__ in den HTTP-Request-Nodes; der Runner ersetzt ihn je Trial.
   workflow: FileRef.optional(),
+  // Kriterien mit Prüfart. Pflicht, sobald die Aufgabe einen Judge-Grader hat.
+  criteria: z.array(CriterionSpec).optional(),
 });
 
 export const SuiteManifest = z
@@ -81,6 +139,8 @@ export const SuiteManifest = z
     // Mindestens eine tatsächlich geprüfte Runner-Version (Konzept 12.3)
     tested_runner_versions: z.array(z.string().min(1)),
     scoring: Scoring,
+    // Festes Judge-Paar für alle Aufgaben mit semantischen Kriterien und alle Kandidaten (Konzept 6.1)
+    judges: JudgePair.optional(),
     tasks: z.array(TaskEntry).min(1),
   })
   .superRefine((m, ctx) => {
@@ -93,6 +153,25 @@ export const SuiteManifest = z
       if (t.runtime === "n8n" && !t.workflow) {
         ctx.addIssue({ code: "custom", message: `${t.task_id}: runtime n8n braucht workflow`, path: ["tasks"] });
       }
+      const hasJudge = t.graders.some((g) => g.kind === "judge");
+      if (t.graders.filter((g) => g.kind === "judge").length > 1) {
+        ctx.addIssue({ code: "custom", message: `${t.task_id}: höchstens ein Judge-Grader je Aufgabe (ein gebündelter Auftrag, Konzept 6.1)`, path: ["tasks"] });
+      }
+      if (hasJudge && !m.judges) ctx.addIssue({ code: "custom", message: `${t.task_id}: Judge-Grader ohne Judge-Paar (judges)`, path: ["judges"] });
+      if (hasJudge && !t.criteria) ctx.addIssue({ code: "custom", message: `${t.task_id}: Judge-Grader braucht criteria`, path: ["tasks"] });
+      if (t.criteria) {
+        const ids = new Set<string>();
+        for (const c of t.criteria) {
+          if (ids.has(c.id)) ctx.addIssue({ code: "custom", message: `${t.task_id}: Kriterium doppelt: ${c.id}`, path: ["tasks"] });
+          ids.add(c.id);
+        }
+        if (2 * t.criteria.length !== m.scoring.max_points) {
+          ctx.addIssue({ code: "custom", message: `${t.task_id}: ${t.criteria.length} Kriterien à 2 Punkte ergeben nicht max_points ${m.scoring.max_points}`, path: ["tasks"] });
+        }
+        const semantic = t.criteria.some((c) => c.check === "judge");
+        if (semantic && !hasJudge) ctx.addIssue({ code: "custom", message: `${t.task_id}: Judge-Kriterien ohne Judge-Grader`, path: ["tasks"] });
+        if (hasJudge && !semantic) ctx.addIssue({ code: "custom", message: `${t.task_id}: Judge-Grader ohne Judge-Kriterium`, path: ["tasks"] });
+      }
     }
   });
 
@@ -100,3 +179,6 @@ export type SuiteManifest = z.infer<typeof SuiteManifest>;
 export type TaskEntry = z.infer<typeof TaskEntry>;
 export type GraderRef = z.infer<typeof GraderRef>;
 export type Scoring = z.infer<typeof Scoring>;
+export type CriterionSpec = z.infer<typeof CriterionSpec>;
+export type JudgeConfig = z.infer<typeof JudgeConfig>;
+export type JudgePair = z.infer<typeof JudgePair>;

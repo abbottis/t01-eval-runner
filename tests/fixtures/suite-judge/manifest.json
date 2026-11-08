@@ -1,0 +1,149 @@
+{
+  "manifest_version": 1,
+  "suite_id": "t01-dev-judge-fixture",
+  "suite_version": "0.0.0-dev",
+  "runner_api": 1,
+  "tested_runner_versions": [
+    "0.0.0"
+  ],
+  "scoring": {
+    "max_points": 20,
+    "pass_threshold": 16
+  },
+  "judges": {
+    "pair_id": "calibrated-pair-v1",
+    "pair_version": "0.0.0-dev",
+    "judges": [
+      {
+        "judge_id": "judge-a",
+        "model": "familie-a/judge-a",
+        "family": "familie-a",
+        "provider_order": [
+          "anbieter-a"
+        ],
+        "thinking": "standard",
+        "temperature": 0,
+        "prompt": {
+          "path": "judges/judge-a.md",
+          "sha256": "6b28ad14e1cb231ef34e548eb49c83df5790e3f6ca714833cdf0df7cafbd2992"
+        },
+        "limits": {
+          "max_input_tokens": 8000,
+          "max_output_tokens": 2000
+        }
+      },
+      {
+        "judge_id": "judge-b",
+        "model": "familie-b/judge-b",
+        "family": "familie-b",
+        "thinking": "off",
+        "temperature": 0,
+        "prompt": {
+          "path": "judges/judge-b.md",
+          "sha256": "4c7223fcea946c225cb06b1f8b7323aa1ef40c5af7bafbf7540812e190839745"
+        },
+        "limits": {
+          "max_input_tokens": 8000,
+          "max_output_tokens": 2000
+        }
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "task_id": "A1",
+      "title": "Platzhalter Artikel",
+      "area": "knowledge_work",
+      "runtime": "pi",
+      "briefing": {
+        "path": "briefings/a1.md",
+        "sha256": "1c4059ca426e5ad533098566c8b08640890544b0f959876d87355089bacb7dd9"
+      },
+      "inputs": [],
+      "rubric": {
+        "path": "rubrics/a1.md",
+        "sha256": "d57c5683db2051d1e3874edecf2445b517d3217567341ed32f84a3dcf363f29a"
+      },
+      "graders": [
+        {
+          "kind": "deterministic",
+          "entrypoint": "graders/a1-det.ts",
+          "timeout_seconds": 60
+        },
+        {
+          "kind": "judge",
+          "entrypoint": "graders/a1-judge.ts",
+          "timeout_seconds": 60
+        }
+      ],
+      "limits": {
+        "max_minutes": 5,
+        "max_requests": 6,
+        "max_input_tokens": 40000,
+        "max_output_tokens": 16000
+      },
+      "criteria": [
+        {
+          "id": "C1",
+          "check": "deterministic",
+          "scale": "0-1-2",
+          "review_on_polar_disagreement": false
+        },
+        {
+          "id": "C2",
+          "check": "deterministic",
+          "scale": "0-1-2",
+          "review_on_polar_disagreement": false
+        },
+        {
+          "id": "C3",
+          "check": "deterministic",
+          "scale": "0-1-2",
+          "review_on_polar_disagreement": false
+        },
+        {
+          "id": "C4",
+          "check": "judge",
+          "scale": "0-1-2",
+          "review_on_polar_disagreement": true
+        },
+        {
+          "id": "C5",
+          "check": "judge",
+          "scale": "0-2",
+          "review_on_polar_disagreement": false
+        },
+        {
+          "id": "C6",
+          "check": "judge",
+          "scale": "0-1-2",
+          "review_on_polar_disagreement": false
+        },
+        {
+          "id": "C7",
+          "check": "judge",
+          "scale": "0-1-2",
+          "review_on_polar_disagreement": false
+        },
+        {
+          "id": "C8",
+          "check": "judge",
+          "scale": "0-1-2",
+          "review_on_polar_disagreement": false
+        },
+        {
+          "id": "C9",
+          "check": "judge",
+          "scale": "0-2",
+          "review_on_polar_disagreement": false
+        },
+        {
+          "id": "C10",
+          "check": "judge",
+          "scale": "0-1-2",
+          "review_on_polar_disagreement": false
+        }
+      ]
+    }
+  ]
+}
