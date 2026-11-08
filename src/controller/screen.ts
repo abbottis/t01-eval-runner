@@ -7,6 +7,7 @@ import { reconcileWithBackoff } from "../accounting/reconcile.ts";
 import { planScreen, type ScreenPlan } from "../budget/preflight.ts";
 import { piMaxTokensPerRequest } from "../pi/trial-session.ts";
 import type { ResolvedProfile } from "../profile/load.ts";
+import { DEFAULT_REASONING_SHARE } from "../proxy/params.ts";
 import { ModelProxy } from "../proxy/server.ts";
 import { buildReport, type RunManifest, writeReport } from "../reporting/report.ts";
 import type { LoadedSuite } from "../suite/load.ts";
@@ -243,7 +244,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       max_output_tokens: task.limits.max_output_tokens,
       deadline_ms: deadlineMs,
     });
-    const token = proxy.issueCredential(trialId);
+    const token = proxy.issueCredential(trialId, { reasoningShare: task.limits.max_reasoning_share ?? DEFAULT_REASONING_SHARE });
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(new Error("Trial-Deadline erreicht")), Math.max(0, deadlineMs - now()));
     const t0 = now();

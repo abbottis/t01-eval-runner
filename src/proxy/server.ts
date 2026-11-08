@@ -5,7 +5,7 @@ import type { RoutePrice } from "../../contracts/index.ts";
 import { DuplicateGenerationError, type Ledger } from "../accounting/ledger.ts";
 import { estimateInputTokens } from "../accounting/tokenizer.ts";
 import { normalizeOpenRouterUsage, reservationNano, settledCost } from "../accounting/usage.ts";
-import { applyThinking, filterChatBody, type ThinkingPolicy } from "./params.ts";
+import { applyReasoningCap, applyThinking, filterChatBody, type ThinkingPolicy } from "./params.ts";
 
 /**
  * Lokaler OpenAI-kompatibler Proxy (Konzept 2.1). Einziger Modellzugang für Pi, n8n und Judges.
@@ -34,7 +34,7 @@ export const STAGE_HEADER = "x-t01-stage-id";
 
 export class ModelProxy {
   private server: Server | null = null;
-  private readonly credentials = new Map<string, string>(); // token → trial_id
+  private readonly credentials = new Map<string, { trialId: string; reasoningShare?: number }>();
   // Letzter kontrollierter Stopp (403) je Trial: Clients wie n8n reichen den Fehlerkörper nicht weiter
   private readonly lastStops = new Map<string, string>(); // trial_id → Code
   private readonly now: () => number;
@@ -45,11 +45,14 @@ export class ModelProxy {
     this.fetchImpl = opts.upstream.fetchImpl ?? fetch;
   }
 
-  /** Lokale Zugangsdaten für genau einen registrierten Trial (Konzept 2.1: Bindung an Trial und Rolle). */
-  issueCredential(trialId: string): string {
+  /**
+   * Lokale Zugangsdaten für genau einen registrierten Trial (Konzept 2.1: Bindung an Trial und Rolle).
+   * `reasoningShare`: Reasoning-Deckel der Aufgabe (SPEC, Punkt 12); ohne Angabe kein Deckel.
+   */
+  issueCredential(trialId: string, opts: { reasoningShare?: number } = {}): string {
     if (!this.opts.ledger.getTrial(trialId)) throw new Error(`Trial ${trialId} ist nicht registriert`);
     const token = `t01-local-${randomBytes(24).toString("hex")}`;
-    this.credentials.set(token, trialId);
+    this.credentials.set(token, { trialId, ...(opts.reasoningShare !== undefined ? { reasoningShare: opts.reasoningShare } : {}) });
     return token;
   }
 
@@ -86,8 +89,9 @@ export class ModelProxy {
       return sendError(res, 404, "not_found", "Nur POST …/chat/completions wird angeboten");
     }
     const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-    const trialId = this.credentials.get(token);
-    if (!trialId) return sendError(res, 401, "invalid_credential", "Unbekannte lokale Zugangsdaten");
+    const cred = this.credentials.get(token);
+    if (!cred) return sendError(res, 401, "invalid_credential", "Unbekannte lokale Zugangsdaten");
+    const { trialId } = cred;
     const trial = this.opts.ledger.getTrial(trialId)!;
 
     let parsed: Record<string, unknown>;
@@ -99,7 +103,8 @@ export class ModelProxy {
     }
 
     const { body, dropped, requestedMaxTokens } = filterChatBody(parsed);
-    applyThinking(body, parsed, this.opts.thinking ?? { mode: "standard" }, dropped);
+    const thinking = this.opts.thinking ?? { mode: "standard" as const };
+    applyThinking(body, parsed, thinking, dropped);
     const stream = body.stream === true;
 
     // max_tokens durchsetzen: höchstens der verbleibende Outputrahmen des Trials (Konzept 7.4 Punkt 3)
@@ -110,6 +115,7 @@ export class ModelProxy {
       return sendError(res, STOP_STATUS, "output_limit", "Outputrahmen des Trials ist ausgeschöpft");
     }
     if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
+    applyReasoningCap(body, maxTokens, cred.reasoningShare, thinking, dropped);
 
     const estInput = estimateInputTokens(body, this.opts.tokenizerFactor);
     const stageHeader = req.headers[STAGE_HEADER];

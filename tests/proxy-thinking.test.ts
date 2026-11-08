@@ -57,3 +57,41 @@ describe("Thinking im Proxy", () => {
     expect(h.fake.requests[0]!.body.reasoning).toEqual({ effort: "medium" });
   });
 });
+
+// SPEC, Punkt 12: Reasoning-Deckel je Aufgabe (Entscheidung Tobias, 2026-11-08, nach Befund A1)
+describe("Reasoning-Deckel", () => {
+  async function capped(thinking: ThinkingPolicy | undefined, reasoningShare: number | undefined, extra: Record<string, unknown>, maxOutput = 16_000) {
+    h = await createHarness(thinking ? { thinking } : {});
+    const token = h.addTrial({ max_output_tokens: maxOutput, ...(reasoningShare !== undefined ? { reasoningShare } : {}) });
+    h.fake.enqueue(ok);
+    await h.chat(token, { ...MSG, ...extra });
+    return { upstream: h.fake.requests[0]!.body, row: h.ledger.listRequests(h.experimentId)[0]! };
+  }
+
+  it("setzt reasoning.max_tokens auf den Anteil des gesendeten max_tokens", async () => {
+    const { upstream, row } = await capped(undefined, 0.5, { max_tokens: 6000 });
+    expect(upstream.reasoning).toEqual({ max_tokens: 3000 });
+    expect(row.dropped_params).toContain("reasoning.max_tokens=3000 (Deckel)");
+  });
+
+  it("rechnet nach dem Kappen auf den Restrahmen", async () => {
+    const { upstream } = await capped(undefined, 0.5, { max_tokens: 6000 }, 3518);
+    expect(upstream.max_tokens).toBe(3518);
+    expect(upstream.reasoning).toEqual({ max_tokens: 1759 });
+  });
+
+  it("hat Vorrang vor einem Effort aus Profil oder Client und vermerkt das", async () => {
+    const fromClient = await capped(undefined, 0.5, { max_tokens: 4000, reasoning_effort: "medium" });
+    expect(fromClient.upstream.reasoning).toEqual({ max_tokens: 2000 });
+    expect(fromClient.row.dropped_params).toContain("reasoning.effort→reasoning.max_tokens=2000 (Deckel)");
+    await h.cleanup();
+    const fromProfile = await capped({ mode: "standard", effort: "high" }, 0.25, { max_tokens: 4000 });
+    expect(fromProfile.upstream.reasoning).toEqual({ max_tokens: 1000 });
+  });
+
+  it("bleibt bei thinking off und ohne Anteil aus", async () => {
+    expect((await capped({ mode: "off" }, 0.5, { max_tokens: 4000 })).upstream).not.toHaveProperty("reasoning");
+    await h.cleanup();
+    expect((await capped(undefined, undefined, { max_tokens: 4000 })).upstream).not.toHaveProperty("reasoning");
+  });
+});

@@ -106,6 +106,25 @@ describe("Teststeuerung: Screen", () => {
     expect(pi.contexts[0]!.maxOutputTokensPerRequest).toBe(1234);
   });
 
+  it("begrenzt Reasoning mit dem Standardanteil oder dem Wert aus dem Manifest und vermerkt aufgebrauchte Requests", async () => {
+    // Antwort schöpft max_tokens aus und besteht fast nur aus Reasoning (Befund A1, 2026-11-08)
+    fake.enqueue({ kind: "json", id: "g-1", usage: { ...usage(20, 1000), completion_tokens_details: { reasoning_tokens: 999 } } });
+    const opts = await options({ taskIds: ["A2"] });
+    opts.suite.manifest.tasks[0]!.limits.max_output_tokens_per_request = 1000;
+    const res = await runScreen({ ...opts, adapters: { pi: new ChatAdapter() } });
+    expect(fake.requests[0]!.body.reasoning).toEqual({ max_tokens: 500 });
+    const report = JSON.parse(await readFile(join(res.out_dir, "report.json"), "utf8"));
+    expect(report.trials[0].reasoning_exhausted).toBe(1);
+
+    fake.enqueue({ kind: "json", id: "g-2", usage: usage(20, 5) });
+    const opts2 = await options({ taskIds: ["A2"] });
+    opts2.suite.manifest.tasks[0]!.limits.max_output_tokens_per_request = 1000;
+    opts2.suite.manifest.tasks[0]!.limits.max_reasoning_share = 0.3;
+    await runScreen({ ...opts2, adapters: { pi: new ChatAdapter() } });
+    const chats = fake.requests.filter((r) => r.path.endsWith("/chat/completions"));
+    expect(chats.at(-1)!.body.reasoning).toEqual({ max_tokens: 300 });
+  });
+
   it("startet bei zu teurer Route nicht und sendet keinen Request (Abnahmetest 3)", async () => {
     const expensive = RoutePrice.parse({ ...TEST_PRICE, input: 300, output: 1500 });
     const res = await runScreen(await options({ price: expensive }));

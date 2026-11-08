@@ -86,6 +86,19 @@ describe("Abnahmetest 41: Suite nur über Vertrag laden", () => {
     await expect(loadSuite({ dir, devMode: true })).rejects.toThrow(/max_output_tokens_per_request/);
   });
 
+  it("lädt einen Reasoning-Anteil zwischen 0 und 1 und lehnt Werte außerhalb ab (SPEC 12)", async () => {
+    const setShare = (v: number) =>
+      editManifest((m) => {
+        ((m.tasks as Array<{ limits: Record<string, number> }>)[0]!.limits).max_reasoning_share = v;
+      });
+    await setShare(0.5);
+    expect((await loadSuite({ dir, devMode: true })).manifest.tasks[0]!.limits.max_reasoning_share).toBe(0.5);
+    for (const bad of [0, 1, 1.5]) {
+      await setShare(bad);
+      await expect(loadSuite({ dir, devMode: true })).rejects.toThrow(/max_reasoning_share/);
+    }
+  });
+
   it("stoppt bei fehlender Datei", async () => {
     await rm(join(dir, "rubrics/a6.json"));
     await expect(loadSuite({ dir, devMode: true })).rejects.toThrow(/A6: Datei fehlt: rubrics\/a6.json/);
