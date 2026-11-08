@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "calibration_config_version": {
+      "type": "number",
+      "const": 1
+    },
+    "provider": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "type": "string",
+          "const": "openrouter"
+        },
+        "base_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "api_key_env": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        }
+      },
+      "required": [
+        "adapter",
+        "base_url",
+        "api_key_env"
+      ],
+      "additionalProperties": false
+    },
+    "budget_eur": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "tokenizer_factor": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 1.25
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "repeats": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "max_minutes": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    }
+  },
+  "required": [
+    "calibration_config_version",
+    "provider",
+    "budget_eur",
+    "tokenizer_factor",
+    "repeats",
+    "max_minutes"
+  ],
+  "additionalProperties": false
+}

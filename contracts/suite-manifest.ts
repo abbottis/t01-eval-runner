@@ -141,6 +141,8 @@ export const SuiteManifest = z
     scoring: Scoring,
     // Festes Judge-Paar für alle Aufgaben mit semantischen Kriterien und alle Kandidaten (Konzept 6.1)
     judges: JudgePair.optional(),
+    // Kalibrierset der Judges (calibration-set v1); nur für `npm run calibrate`, nie Teil eines Screens
+    calibration: FileRef.optional(),
     tasks: z.array(TaskEntry).min(1),
   })
   .superRefine((m, ctx) => {

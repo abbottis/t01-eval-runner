@@ -317,7 +317,8 @@ export class Ledger {
   /**
    * Ersetzt die Reservierung genau einmal durch tatsächliche Usage und Kosten (Konzept 7.4 Punkt 5).
    * Gibt false zurück, wenn der Request bereits abgerechnet war (doppelte Buchung wird ignoriert).
-   * Liegt der native Input über der Schätzung, wird das Experiment vor weiteren Calls gestoppt.
+   * Liegt der native Input über der Schätzung oder die Abrechnung über der Reservierung, wird das Experiment
+   * vor weiteren Calls gestoppt.
    */
   settle(
     requestId: string,
@@ -353,6 +354,16 @@ export class Ledger {
           .prepare("UPDATE experiments SET halted_reason = COALESCE(halted_reason, ?) WHERE experiment_id = ?")
           .run(
             `Inputschätzung unterschritten (Request ${requestId}: geschätzt ${row.est_input_tokens}, nativ ${s.usage.input_tokens}); Profil vor weiteren Calls prüfen`,
+            row.experiment_id,
+          );
+      }
+      // Abgerechnet teurer als reserviert: Die Route war teurer als der geplante Tarif (Befund 2026-11-08,
+      // Endpunktpreise bis Faktor 12). Budgetgrenze und Startregel wären zu optimistisch, daher Stopp.
+      if (s.cost_nano > row.reserved_nano) {
+        this.db
+          .prepare("UPDATE experiments SET halted_reason = COALESCE(halted_reason, ?) WHERE experiment_id = ?")
+          .run(
+            `Kosten über Reservierung (Request ${requestId}: reserviert ${row.reserved_nano} nUSD, abgerechnet ${s.cost_nano} nUSD); Route oder Tarif vor weiteren Calls prüfen`,
             row.experiment_id,
           );
       }

@@ -1,16 +1,17 @@
-import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { FxRate, type RoutePrice } from "../../contracts/index.ts";
+import { FxRate } from "../../contracts/index.ts";
 import { type Runtime, runScreen, type TaskAdapter } from "../controller/screen.ts";
 import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { SuiteGrader } from "../grading/suite-grader.ts";
 import { N8nAdapter } from "../n8n/adapter.ts";
 import { PI_IMAGES, PiAdapter } from "../pi/adapter.ts";
 import { loadProfile } from "../profile/load.ts";
-import { fetchModelEntry, routePriceFromEntry } from "../provider/openrouter-models.ts";
+import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
+import { fetchModelEntry, routePriceFromEntry, thinkingOffBlocker } from "../provider/openrouter-models.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
 import { readProviderKey } from "./read-provider-key.ts";
+import { runnerState } from "./runner-state.ts";
 
 /**
  * `npm run eval -- --profile <pfad> --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text>
@@ -27,19 +28,6 @@ const ADAPTERS: Partial<Record<Runtime, TaskAdapter>> = {
   pi: new PiAdapter({ image: PI_IMAGES.pi }),
   pi_container: new PiAdapter({ image: PI_IMAGES.pi_container }),
 };
-
-function runnerState(): { version: string; commit: string } {
-  const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
-  let commit = "unbekannt";
-  try {
-    commit = git("rev-parse", "HEAD");
-    // Ein veränderter Arbeitsstand ist kein Commit-Stand und wird so gekennzeichnet (Konzept 12.3)
-    if (git("status", "--porcelain", "--untracked-files=no")) commit += "+dirty";
-  } catch {
-    /* außerhalb eines Git-Checkouts bleibt der Stand unbekannt */
-  }
-  return { version: process.env.npm_package_version ?? "unbekannt", commit };
-}
 
 async function main(): Promise<number> {
   const { values } = parseArgs({
@@ -76,6 +64,12 @@ async function main(): Promise<number> {
     return 2;
   }
   const price = routePriceFromEntry(entry, `${baseUrl}/models`, new Date().toISOString());
+  // SPEC 12a: Non-Thinking nur, wenn die Route es erlaubt; Prüfung vor jedem Kandidatenrequest
+  const offBlocker = thinkingOffBlocker(entry, profile.profile.model.thinking);
+  if (offBlocker) {
+    console.error(`nicht gestartet: ${offBlocker}`);
+    return 3;
+  }
 
   const envName = profile.profile.provider.api_key_env;
   const apiKey = values["key-file"] ? await readProviderKey(resolve(values["key-file"])) : process.env[envName];
@@ -91,12 +85,14 @@ async function main(): Promise<number> {
   const graders = Object.fromEntries(
     suite.manifest.tasks.map((t) => [t.task_id, new SuiteGrader({ runner: graderRunner, scoring: suite.manifest.scoring, ...(judges ? { judges } : {}) })]),
   );
-  // Judgetarife wie beim Kandidaten aus /models; fehlt einer, lehnt die Startregel ab
-  const judgePrices: Record<string, RoutePrice> = {};
-  for (const j of judges?.judges ?? []) {
-    const e = await fetchModelEntry(baseUrl, j.model);
-    if (e) judgePrices[j.judge_id] = routePriceFromEntry(e, `${baseUrl}/models`, new Date().toISOString());
+  // Judgetarife: bei fester Route der Endpunktpreis, sonst /models; fehlt einer, lehnt die Startregel ab
+  const routes = await resolveJudgeRoutes(baseUrl, judges);
+  const selected = suite.manifest.tasks.filter((t) => !values.task || values.task.includes(t.task_id));
+  if (routes.blockers.length && selected.some((t) => t.graders.some((g) => g.kind === "judge"))) {
+    console.error(`nicht gestartet: ${routes.blockers.join("; ")}`);
+    return 3;
   }
+  const judgePrices = routes.prices;
 
   const result = await runScreen({
     profile,

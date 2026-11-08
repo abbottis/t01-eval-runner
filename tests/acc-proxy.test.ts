@@ -273,7 +273,8 @@ describe("Abnahmetest 38: jede Providerrequest-ID genau einmal, kein automatisch
   it("dieselbe Generation-ID wird auch aus einem zweiten Prozess nicht doppelt gebucht", async () => {
     const token = h.addTrial({ trial_id: "t-a" });
     h.fake.enqueue({ kind: "json", id: "g-dup", usage: usage(10, 10, { cost: 0.001 }) });
-    await h.chat(token, { ...MSG, max_tokens: 20 });
+    // max_tokens so, dass die Reservierung über den abgerechneten Kosten liegt (sonst Stopp wegen Kostenüberschreitung)
+    await h.chat(token, { ...MSG, max_tokens: 100 });
 
     const other = new Ledger(h.ledgerPath);
     other.registerTrial({ ...h.ledger.getTrial("t-a")!, trial_id: "t-b" });
@@ -338,7 +339,20 @@ describe("Abnahmetest 14: kein Fallback-, Auflade- oder Budgeterhöhungsweg", ()
     const token = h.addTrial();
     h.fake.enqueue({ kind: "json", id: "g-last", usage: usage(10, 1000, { cost: 0.0222 }) });
     expect((await h.chat(token, { ...MSG, max_tokens: 1000 })).status).toBe(200);
-    for (let i = 0; i < 3; i++) expect((await h.chat(token, { ...MSG, max_tokens: 10 })).status).toBe(402);
+    // Abgerechnet über Reservierung und Budget: Experimentstopp (403) bzw. Budgetablehnung (402), nie ein weiterer Providercall
+    for (let i = 0; i < 3; i++) expect([402, 403]).toContain((await h.chat(token, { ...MSG, max_tokens: 10 })).status);
+    expect(h.fake.completionCount).toBe(1);
+  });
+
+  it("Abrechnung über der Reservierung stoppt das Experiment (Route teurer als geplant)", async () => {
+    h = await createHarness();
+    const token = h.addTrial();
+    // Reservierung für 20 Output-Token zum Testtarif liegt weit unter 0,01 USD
+    h.fake.enqueue({ kind: "json", id: "g-teuer", usage: usage(10, 20, { cost: 0.01 }) });
+    expect((await h.chat(token, { ...MSG, max_tokens: 20 })).status).toBe(200);
+    expect(h.ledger.getExperiment(h.experimentId)!.halted_reason).toMatch(/Kosten über Reservierung/);
+    const next = await h.chat(token, { ...MSG, max_tokens: 20 });
+    expect((await next.json()).error.code).toBe("experiment_halted");
     expect(h.fake.completionCount).toBe(1);
   });
 
