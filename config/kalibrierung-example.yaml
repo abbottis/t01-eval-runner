@@ -1,0 +1,10 @@
+# Kalibrier-Konfiguration (contracts/calibration.ts, calibration-config v1). Eigenes Budget, kein Kandidatenprofil.
+calibration_config_version: 1
+provider:
+  adapter: openrouter
+  base_url: https://openrouter.ai/api/v1
+  api_key_env: OPENROUTER_API_KEY       # Name der Variable; der Schlüssel steht nie in dieser Datei
+budget_eur: 10                          # Kalibrierbudget (Tobias, 2026-11-08); Worst Case wird vor dem ersten Aufruf geprüft
+tokenizer_factor: null                  # null = vorläufig 1,5
+repeats: 3                              # Bewertungen je Artefakt im Modus kalibrierung (Konzept 6.1); Vorprüfung immer 1
+max_minutes: 60

@@ -86,6 +86,17 @@ export async function loadSuite(opts: LoadSuiteOptions): Promise<LoadedSuite> {
     if (actual !== j.prompt.sha256) issues.push(`Judge ${j.judge_id}: Prüfsumme weicht ab: ${j.prompt.path}`);
   }
 
+  if (manifest.calibration) {
+    const ref = manifest.calibration;
+    let actual: string | null = null;
+    try {
+      actual = await sha256File(join(dir, ref.path));
+    } catch {
+      issues.push(`Kalibrierset fehlt: ${ref.path}`);
+    }
+    if (actual !== null && actual !== ref.sha256) issues.push(`Kalibrierset: Prüfsumme weicht ab: ${ref.path}`);
+  }
+
   const pkgHash = await packageSha256(dir);
   if (lock) {
     if (lock.suite_id !== manifest.suite_id) {

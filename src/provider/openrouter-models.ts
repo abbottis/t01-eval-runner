@@ -10,6 +10,8 @@ export interface OpenRouterModelEntry {
   context_length?: number;
   supported_parameters?: string[];
   pricing?: Record<string, string | number | undefined>;
+  /** Reasoning-Eigenschaften der Route laut /models (Befund 2026-11-08: maschinenlesbar) */
+  reasoning?: { mandatory?: boolean; supported_efforts?: string[]; default_effort?: string; default_enabled?: boolean };
 }
 
 export async function fetchModelEntry(baseUrl: string, modelId: string, fetchImpl: typeof fetch = fetch): Promise<OpenRouterModelEntry | null> {
@@ -35,6 +37,63 @@ export function routePriceFromEntry(entry: OpenRouterModelEntry, source: string,
     cache_read: optional("input_cache_read"),
     cache_write: optional("input_cache_write"),
     request_fee: optional("request") ?? 0,
+    source,
+    retrieved_at: retrievedAt,
+  });
+}
+
+/**
+ * SPEC 12a: Startregel für `thinking: off`. Meldet /models Pflicht-Reasoning oder fehlt `none` unter den Efforts,
+ * gilt Non-Thinking als nicht verfügbar; der Lauf startet nicht. Gilt für Kandidaten und Judges.
+ * Fehlt die Angabe ganz, bleibt es beim bisherigen Stand (SPEC 12: Abschaltung nicht nachgewiesen).
+ */
+export function thinkingOffBlocker(entry: OpenRouterModelEntry, thinking: "standard" | "off"): string | null {
+  if (thinking !== "off" || !entry.reasoning) return null;
+  if (entry.reasoning.mandatory === true) return `${entry.id}: Route erlaubt kein Non-Thinking (reasoning.mandatory)`;
+  const efforts = entry.reasoning.supported_efforts;
+  if (efforts && !efforts.includes("none")) return `${entry.id}: Route erlaubt kein Non-Thinking (kein Effort none)`;
+  return null;
+}
+
+export interface OpenRouterEndpoint {
+  name?: string;
+  provider_name?: string;
+  tag?: string;
+  pricing?: Record<string, string | number | undefined>;
+}
+
+/** Endpunkte eines Modells aus dem öffentlichen /models/<id>/endpoints (ohne Schlüssel). */
+export async function fetchEndpoints(baseUrl: string, modelId: string, fetchImpl: typeof fetch = fetch): Promise<OpenRouterEndpoint[]> {
+  const r = await fetchImpl(`${baseUrl}/models/${modelId}/endpoints`);
+  if (!r.ok) throw new Error(`/models/${modelId}/endpoints antwortete HTTP ${r.status}`);
+  const body = (await r.json()) as { data?: { endpoints?: OpenRouterEndpoint[] } };
+  return body.data?.endpoints ?? [];
+}
+
+/**
+ * Tarif bei fester Route (`provider_order` ohne Fallback): je Preisfeld der höchste Wert unter den erlaubten
+ * Anbietern, damit Reservierung und Startregel nicht zu niedrig rechnen. Fehlt ein genannter Anbieter, Fehler.
+ */
+export function routePriceForProviders(modelId: string, endpoints: OpenRouterEndpoint[], providers: string[], source: string, retrievedAt: string): RoutePrice {
+  const norm = (x: string | undefined) => (x ?? "").toLowerCase();
+  const matched = providers.map((p) => {
+    // Genau der genannte Endpunkt (Tag wie „openai“ oder „google-ai-studio“); Varianten wie „openai/fast“ zählen nicht
+    const e = endpoints.find((x) => norm(x.tag) === norm(p)) ?? endpoints.find((x) => norm(x.provider_name) === norm(p));
+    if (!e) throw new Error(`${modelId}: Anbieter „${p}“ nicht unter den Endpunkten`);
+    return routePriceFromEntry({ id: `${modelId}@${p}`, ...(e.pricing ? { pricing: e.pricing } : {}) }, source, retrievedAt);
+  });
+  const max = (f: (r: RoutePrice) => number | undefined) => {
+    const vals = matched.map(f).filter((v): v is number => v !== undefined);
+    return vals.length ? Math.max(...vals) : undefined;
+  };
+  return RoutePrice.parse({
+    currency: "USD",
+    unit: "per_token",
+    input: max((r) => r.input),
+    output: max((r) => r.output),
+    cache_read: max((r) => r.cache_read),
+    cache_write: max((r) => r.cache_write),
+    request_fee: max((r) => r.request_fee) ?? 0,
     source,
     retrieved_at: retrievedAt,
   });

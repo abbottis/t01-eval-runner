@@ -74,6 +74,21 @@ export class SuiteGrader implements Grader {
   constructor(private readonly opts: SuiteGraderOptions) {}
 
   async grade(input: { task: TaskEntry; suiteDir: string; workDir: string; deadlineMs?: number; trialId?: string; judges?: JudgePanel }): Promise<GradeResult> {
+    const grades = await this.deterministicGrades(input);
+    if (input.task.criteria) return this.judged(input, grades);
+    // Aufgaben ohne Kriterienliste (Manifest vor Etappe C): bisherige Regel, offene Kriterien bleiben offen
+    const s = scoreGrades(grades, this.opts.scoring);
+    return {
+      pass: s.pass,
+      detail: s.detail,
+      score: { total: s.total, max_points: s.max_points, pass_threshold: s.pass_threshold, open_criteria: s.open_criteria, unaccounted_points: s.unaccounted_points, critical: s.critical },
+      criteria: s.criteria,
+      critical_flags: s.critical_flags,
+    };
+  }
+
+  /** Alle deterministischen Grader der Aufgabe nacheinander; Ausgaben unter <workDir>/../grade/<n>. */
+  async deterministicGrades(input: { task: TaskEntry; suiteDir: string; workDir: string; deadlineMs?: number }): Promise<GradeFile[]> {
     const now = this.opts.now ?? Date.now;
     const grades: GradeFile[] = [];
     const deterministic = input.task.graders.filter((g) => g.kind === "deterministic");
@@ -94,16 +109,7 @@ export class SuiteGrader implements Grader {
       if (res.code !== 0) throw new Error(`${ref.entrypoint}: Exit ${res.code ?? "ohne Code"}${res.stderrTail ? `: ${res.stderrTail.slice(-300)}` : ""}`);
       grades.push(await readGradeFile(join(outDir, GRADE_FILE), input.task.task_id, ref.entrypoint));
     }
-    if (input.task.criteria) return this.judged(input, grades);
-    // Aufgaben ohne Kriterienliste (Manifest vor Etappe C): bisherige Regel, offene Kriterien bleiben offen
-    const s = scoreGrades(grades, this.opts.scoring);
-    return {
-      pass: s.pass,
-      detail: s.detail,
-      score: { total: s.total, max_points: s.max_points, pass_threshold: s.pass_threshold, open_criteria: s.open_criteria, unaccounted_points: s.unaccounted_points, critical: s.critical },
-      criteria: s.criteria,
-      critical_flags: s.critical_flags,
-    };
+    return grades;
   }
 
   /** Kriterien mit Prüfart aus dem Manifest: technische aus grade.json, semantische von beiden Judges (Konzept 6.2). */
@@ -171,7 +177,8 @@ export class SuiteGrader implements Grader {
     return votes;
   }
 
-  private async prepare(input: { task: TaskEntry; suiteDir: string; workDir: string; deadlineMs?: number }): Promise<JudgeInput> {
+  /** Judge-Material über das Judge-Grader-Skript der Suite (Container ohne Netz, kein Modellaufruf). */
+  async prepare(input: { task: TaskEntry; suiteDir: string; workDir: string; deadlineMs?: number }): Promise<JudgeInput> {
     const now = this.opts.now ?? Date.now;
     const ref = input.task.graders.find((g) => g.kind === "judge")!;
     const left = input.deadlineMs === undefined ? Number.POSITIVE_INFINITY : input.deadlineMs - now();
