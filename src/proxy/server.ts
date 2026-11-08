@@ -29,12 +29,23 @@ export interface ProxyOptions {
   now?: () => number;
 }
 
+export interface CredentialOptions {
+  reasoningShare?: number;
+  price?: RoutePrice;
+  thinking?: ThinkingPolicy;
+  providerOrder?: string[];
+}
+
+interface Credential extends CredentialOptions {
+  trialId: string;
+}
+
 /** Header, mit dem n8n die Stufe innerhalb eines Trials benennt (A1). Ändert weder Trial noch Budget. */
 export const STAGE_HEADER = "x-t01-stage-id";
 
 export class ModelProxy {
   private server: Server | null = null;
-  private readonly credentials = new Map<string, { trialId: string; reasoningShare?: number }>();
+  private readonly credentials = new Map<string, Credential>();
   // Letzter kontrollierter Stopp (403) je Trial: Clients wie n8n reichen den Fehlerkörper nicht weiter
   private readonly lastStops = new Map<string, string>(); // trial_id → Code
   private readonly now: () => number;
@@ -48,11 +59,12 @@ export class ModelProxy {
   /**
    * Lokale Zugangsdaten für genau einen registrierten Trial (Konzept 2.1: Bindung an Trial und Rolle).
    * `reasoningShare`: Reasoning-Deckel der Aufgabe (SPEC, Punkt 12); ohne Angabe kein Deckel.
+   * `price`, `thinking`, `providerOrder`: eigene Vorgaben eines Judges (Etappe C.1); sonst gelten die des Kandidaten.
    */
-  issueCredential(trialId: string, opts: { reasoningShare?: number } = {}): string {
+  issueCredential(trialId: string, opts: CredentialOptions = {}): string {
     if (!this.opts.ledger.getTrial(trialId)) throw new Error(`Trial ${trialId} ist nicht registriert`);
     const token = `t01-local-${randomBytes(24).toString("hex")}`;
-    this.credentials.set(token, { trialId, ...(opts.reasoningShare !== undefined ? { reasoningShare: opts.reasoningShare } : {}) });
+    this.credentials.set(token, { trialId, ...opts });
     return token;
   }
 
@@ -103,7 +115,8 @@ export class ModelProxy {
     }
 
     const { body, dropped, requestedMaxTokens } = filterChatBody(parsed);
-    const thinking = this.opts.thinking ?? { mode: "standard" as const };
+    const thinking = cred.thinking ?? this.opts.thinking ?? { mode: "standard" as const };
+    const price = cred.price ?? this.opts.price;
     applyThinking(body, parsed, thinking, dropped);
     const stream = body.stream === true;
 
@@ -124,7 +137,7 @@ export class ModelProxy {
       stage_id: typeof stageHeader === "string" ? stageHeader : null,
       est_input_tokens: estInput,
       max_output_tokens: maxTokens,
-      reserved_nano: reservationNano(estInput, maxTokens, this.opts.price),
+      reserved_nano: reservationNano(estInput, maxTokens, price),
       now_ms: this.now(),
       dropped_params: dropped,
     });
@@ -139,6 +152,8 @@ export class ModelProxy {
       ...body,
       model: trial.model,
       max_tokens: maxTokens,
+      // Feste Judge-Route ohne Fallback (Konzept 6.1); Kandidaten setzen keine Route
+      ...(cred.providerOrder ? { provider: { order: cred.providerOrder, allow_fallbacks: false } } : {}),
       ...(stream ? { stream_options: { ...(body.stream_options as object | undefined), include_usage: true } } : {}),
       usage: { include: true },
     };
@@ -165,14 +180,14 @@ export class ModelProxy {
     }
 
     try {
-      if (stream && upstream.ok && upstream.body) await this.relayStream(requestId, upstream, res);
-      else await this.relayJson(requestId, upstream, res);
+      if (stream && upstream.ok && upstream.body) await this.relayStream(requestId, upstream, res, price);
+      else await this.relayJson(requestId, upstream, res, price);
     } finally {
       clearTimeout(deadlineTimer);
     }
   }
 
-  private async relayJson(requestId: string, upstream: Response, res: ServerResponse): Promise<void> {
+  private async relayJson(requestId: string, upstream: Response, res: ServerResponse, price: RoutePrice): Promise<void> {
     const text = await upstream.text();
     res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
     res.end(text);
@@ -182,14 +197,14 @@ export class ModelProxy {
     } catch {
       /* Antwort ohne JSON: wie fehlende Usage behandeln */
     }
-    this.book(requestId, typeof json?.id === "string" ? json.id : null, json?.usage, upstream.ok ? null : `HTTP ${upstream.status}`);
+    this.book(requestId, typeof json?.id === "string" ? json.id : null, json?.usage, upstream.ok ? null : `HTTP ${upstream.status}`, price);
   }
 
   /**
    * Leitet SSE unverändert weiter und liest dabei ID und Usage mit. Mehrfache Usage-Snapshots
    * werden nicht addiert; maßgeblich ist der letzte (Abnahmetest 7).
    */
-  private async relayStream(requestId: string, upstream: Response, res: ServerResponse): Promise<void> {
+  private async relayStream(requestId: string, upstream: Response, res: ServerResponse, price: RoutePrice): Promise<void> {
     res.writeHead(upstream.status, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
     const decoder = new TextDecoder();
     let buffer = "";
@@ -231,14 +246,14 @@ export class ModelProxy {
     }
     res.end();
     if (!sawDone && !error) error = "Stream ohne Abschluss beendet";
-    this.book(requestId, generationId, lastUsage, lastUsage ? null : error);
+    this.book(requestId, generationId, lastUsage, lastUsage ? null : error, price);
   }
 
-  private book(requestId: string, generationId: string | null, rawUsage: unknown, error: string | null): void {
+  private book(requestId: string, generationId: string | null, rawUsage: unknown, error: string | null, price: RoutePrice): void {
     const usage = normalizeOpenRouterUsage(rawUsage);
     try {
       if (usage) {
-        const cost = settledCost(usage, this.opts.price);
+        const cost = settledCost(usage, price);
         this.opts.ledger.settle(requestId, {
           usage,
           cost_nano: cost.nano,

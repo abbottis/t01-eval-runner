@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { FxRate } from "../../contracts/index.ts";
+import { FxRate, type RoutePrice } from "../../contracts/index.ts";
 import { type Runtime, runScreen, type TaskAdapter } from "../controller/screen.ts";
 import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { SuiteGrader } from "../grading/suite-grader.ts";
@@ -84,14 +84,19 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  // Je Aufgabe mit deterministischem Grader ein SuiteGrader; Ausführung isoliert im Container ohne Netz.
-  // Aufgaben nur mit Judge-Gradern bleiben bis Etappe C ohne Grader (pending_review).
+  // Je Aufgabe ein SuiteGrader: deterministische Grader und das Judge-Material isoliert im Container ohne Netz,
+  // Judges über den Proxy (Etappe C.1).
   const graderRunner = new DockerGraderRunner();
+  const judges = suite.manifest.judges;
   const graders = Object.fromEntries(
-    suite.manifest.tasks
-      .filter((t) => t.graders.some((g) => g.kind === "deterministic"))
-      .map((t) => [t.task_id, new SuiteGrader({ runner: graderRunner, scoring: suite.manifest.scoring })]),
+    suite.manifest.tasks.map((t) => [t.task_id, new SuiteGrader({ runner: graderRunner, scoring: suite.manifest.scoring, ...(judges ? { judges } : {}) })]),
   );
+  // Judgetarife wie beim Kandidaten aus /models; fehlt einer, lehnt die Startregel ab
+  const judgePrices: Record<string, RoutePrice> = {};
+  for (const j of judges?.judges ?? []) {
+    const e = await fetchModelEntry(baseUrl, j.model);
+    if (e) judgePrices[j.judge_id] = routePriceFromEntry(e, `${baseUrl}/models`, new Date().toISOString());
+  }
 
   const result = await runScreen({
     profile,
@@ -103,8 +108,9 @@ async function main(): Promise<number> {
     upstreamBaseUrl: baseUrl,
     adapters: ADAPTERS,
     graders,
-    // Judges folgen in Etappe C; bis dahin keine geplanten Judgekosten
+    // Judgekosten plant runScreen selbst aus dem Manifest (Worst Case)
     planned: { judge_eur: 0, setup_eur: 0 },
+    judgePrices,
     outRoot: resolve(values.out),
     runner: runnerState(),
     ...(values.task ? { taskIds: values.task } : {}),

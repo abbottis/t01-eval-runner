@@ -19,9 +19,11 @@ export async function reconcilePending(
   ledger: Ledger,
   experimentId: string,
   upstream: { baseUrl: string; apiKey: string; fetchImpl?: typeof fetch },
-  price: RoutePrice,
+  price: RoutePrice | ((model: string) => RoutePrice),
   now: () => number = Date.now,
 ): Promise<ReconcileResult> {
+  // Judges haben eigene Tarife (Etappe C.1): Preis je Modell des Requests
+  const priceFor = typeof price === "function" ? price : () => price;
   const fetchImpl = upstream.fetchImpl ?? fetch;
   const result: ReconcileResult = { settled: [], stillPending: [] };
   for (const row of ledger.listPending(experimentId)) {
@@ -47,7 +49,7 @@ export async function reconcilePending(
       result.stillPending.push(row.request_id);
       continue;
     }
-    const cost = settledCost(usage, price);
+    const cost = settledCost(usage, priceFor(row.model));
     ledger.settle(row.request_id, {
       usage,
       cost_nano: cost.nano,
@@ -76,7 +78,7 @@ export async function reconcileWithBackoff(
   ledger: Ledger,
   experimentId: string,
   upstream: { baseUrl: string; apiKey: string; fetchImpl?: typeof fetch },
-  price: RoutePrice,
+  price: RoutePrice | ((model: string) => RoutePrice),
   opts: { delaysMs?: readonly number[]; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
 ): Promise<ReconcileResult> {
   const delays = opts.delaysMs ?? RECONCILE_DELAYS_MS;
