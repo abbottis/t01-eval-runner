@@ -55,6 +55,23 @@ export interface ThinkingPolicy {
   effort?: string;
 }
 
+/** Standardanteil für den Reasoning-Deckel, wenn das Manifest keinen nennt (Entscheidung Tobias, 2026-11-08). */
+export const DEFAULT_REASONING_SHARE = 0.5;
+
+/**
+ * Reasoning-Deckel je Request (SPEC, Punkt 12): Bei `standard` begrenzt `reasoning.max_tokens` das Reasoning auf
+ * einen Anteil des tatsächlich gesendeten `max_tokens`, damit Reasoning den Inhalt nicht verdrängt (Befund A1,
+ * 2026-11-08). OpenRouter nimmt entweder `effort` oder `max_tokens`; der Deckel hat Vorrang, ein Effort wird
+ * entfernt und vermerkt. Bei `off` wird nichts gesetzt.
+ */
+export function applyReasoningCap(body: Record<string, unknown>, maxTokens: number, share: number | undefined, policy: ThinkingPolicy, notes: string[]): void {
+  if (policy.mode === "off" || share === undefined) return;
+  const cap = Math.max(1, Math.floor(maxTokens * share));
+  const { effort, ...rest } = typeof body.reasoning === "object" && body.reasoning !== null ? (body.reasoning as Record<string, unknown>) : {};
+  body.reasoning = { ...rest, max_tokens: cap };
+  notes.push(effort !== undefined ? `reasoning.effort→reasoning.max_tokens=${cap} (Deckel)` : `reasoning.max_tokens=${cap} (Deckel)`);
+}
+
 export function applyThinking(body: Record<string, unknown>, input: Record<string, unknown>, policy: ThinkingPolicy, notes: string[]): void {
   const clientEffort = typeof input.reasoning_effort === "string" ? input.reasoning_effort : undefined;
   if (policy.mode === "off") {

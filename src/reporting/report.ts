@@ -43,6 +43,8 @@ export interface TrialSummary {
   cost_usd: number | null;
   open_requests: number;
   cost_sources: string[];
+  /** Requests, deren Output den Höchstwert erreichte und fast nur aus Reasoning bestand (SPEC, Punkt 12) */
+  reasoning_exhausted: number;
 }
 
 export interface ReportData {
@@ -57,6 +59,18 @@ export interface ReportData {
   status_counts: Record<TrialStatus, number>;
   trials: TrialSummary[];
   requests: RequestRow[];
+}
+
+/** Anteil Reasoning am Output, ab dem ein Request mit ausgeschöpftem Höchstwert als „vom Reasoning aufgebraucht“ gilt. */
+export const REASONING_EXHAUSTED_SHARE = 0.95;
+
+/**
+ * Output erreichte das gesendete `max_tokens` und bestand fast nur aus Reasoning: Für Inhalt blieb kaum etwas
+ * (Befund A1, 2026-11-08). Nur ein Vermerk; der Trialstatus bleibt unverändert.
+ */
+export function isReasoningExhausted(r: Pick<RequestRow, "status" | "output_tokens" | "reasoning_tokens" | "max_output_tokens">): boolean {
+  if (r.status !== "settled" || r.output_tokens === null || r.reasoning_tokens === null || r.output_tokens === 0) return false;
+  return r.output_tokens >= r.max_output_tokens && r.reasoning_tokens >= REASONING_EXHAUSTED_SHARE * r.output_tokens;
 }
 
 const sumOrNull = (vals: (number | null)[]): number | null => (vals.some((v) => v === null) ? null : vals.reduce<number>((a, b) => a + (b ?? 0), 0));
@@ -99,6 +113,7 @@ export function buildReport(
       cost_usd: open ? null : nanoToUsd(settled.reduce((s, r) => s + (r.cost_nano ?? 0), 0)),
       open_requests: open,
       cost_sources: [...new Set(rows.map((r) => r.cost_source))].sort(),
+      reasoning_exhausted: rows.filter(isReasoningExhausted).length,
     };
   });
 
@@ -169,12 +184,12 @@ export function renderMarkdown(data: ReportData): string {
   out.push(
     `Status: ${Object.entries(data.status_counts).map(([k, v]) => `${k} ${v}`).join(", ")}`,
     "",
-    "| Trial | Aufgabe | Rolle | Status | Requests | Input | Output | Reasoning | Kosten USD | offen | Kostenquelle |",
-    "|---|---|---|---|---:|---:|---:|---:|---:|---:|---|",
+    "| Trial | Aufgabe | Rolle | Status | Requests | Input | Output | Reasoning | Reasoning aufgebraucht | Kosten USD | offen | Kostenquelle |",
+    "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
   );
   for (const t of data.trials) {
     out.push(
-      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
+      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${t.reasoning_exhausted} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
     );
   }
   out.push("");

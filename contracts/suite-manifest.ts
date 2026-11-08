@@ -23,6 +23,10 @@ export const TaskLimits = z.object({
   // 5xx-Request (volle Reservierung bleibt) ein Retry Platz hat (Runner-SPEC, Punkt 6).
   // Fehlt der Wert, nimmt der Runner einen festen Anteil des Trialrahmens; beides gilt für alle Kandidaten gleich.
   max_output_tokens_per_request: z.number().int().positive().optional(),
+  // Anteil des je Request gesendeten max_tokens, den Reasoning höchstens nutzen darf (über `reasoning.max_tokens`),
+  // damit für den Inhalt Platz bleibt. Fehlt der Wert, gilt der Runner-Standard (50 %); gilt für alle Kandidaten gleich.
+  // Nur bei Thinking-Profilen wirksam (Runner-SPEC, Punkt 12).
+  max_reasoning_share: z.number().gt(0).lt(1).optional(),
 }).refine((l) => l.max_output_tokens_per_request === undefined || l.max_output_tokens_per_request < l.max_output_tokens, {
   message: "max_output_tokens_per_request muss kleiner als max_output_tokens sein",
   path: ["max_output_tokens_per_request"],
