@@ -9,7 +9,7 @@ const int = (v: number | null) => (v === null ? "-" : String(v));
 export function renderCalibrationMarkdown(r: CalibrationReport): string {
   const L: string[] = [];
   L.push(`# ${r.mode === "vorpruefung" ? "Vorprüfung" : "Kalibrierung"} der Judges`, "");
-  L.push(`Lauf ${r.run_id}, erstellt ${r.created_at}. Runner ${r.runner.version} (${r.runner.commit}), Suite ${r.suite.suite_id} ${r.suite.suite_version}.`);
+  L.push(`Lauf ${r.run_id}, erstellt ${r.created_at}. Runner ${r.runner.version} (${r.runner.commit}), Suite ${r.suite.suite_id} ${r.suite.suite_version} (${r.suite.commit ?? "Commit unbekannt"}).`);
   if (r.pair) L.push(`Paar ${r.pair.pair_id} ${r.pair.pair_version}: ${r.pair.judges.map((j) => `${j.judge_id} = ${j.model}${j.provider_order ? ` über ${j.provider_order.join(", ")}` : ""}`).join("; ")}.`);
   L.push(`Kurs ${r.fx.eur_per_usd} EUR/USD (${r.fx.source}). Budget ${r.budget_eur.toFixed(2)} EUR, Worst Case ${n(r.worst_case_eur)} EUR, Wiederholungen ${r.repeats}.`, "");
   L.push("Dieser Bericht ist keine Freigabe. Ob Paar, Prompts oder Anker überarbeitet werden, entscheidet die prüfende Person.", "");

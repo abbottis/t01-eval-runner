@@ -1,4 +1,5 @@
 // Etappe C.3: Kalibrier- und Vorprüfungsbefehl, simuliert (Abnahmetest 45, Konzept 6.1). Keine echten Modellaufrufe.
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { CalibrationConfig, type CalibrationReference, FxRate, RoutePrice } from
 import { type CalibrationJudgment, computeMetrics } from "../src/calibration/metrics.ts";
 import { calibrationWorstCaseUsd, evidenceCheck, evidenceSegments, type CalibrateOptions, runCalibration } from "../src/calibration/run.ts";
 import { parseCalibrationConfig } from "../src/calibration/config.ts";
+import { gitCommit } from "../src/cli/runner-state.ts";
 import { aggregate } from "../src/grading/aggregate.ts";
 import type { JudgeVoteResult } from "../src/grading/judge.ts";
 import { resolveJudgeRoutes } from "../src/provider/judge-routes.ts";
@@ -218,6 +220,7 @@ async function options(suiteDir: string, over: Partial<CalibrateOptions> = {}): 
     graderRunner: new LocalGraderRunner(),
     outRoot: join(dir, "runs"),
     runner: { version: "0.0.0", commit: "c".repeat(40) },
+    suiteCommit: "s".repeat(40),
     reconcileSleep: async () => {},
     ...over,
   };
@@ -256,8 +259,11 @@ describe("calibrate Ende-zu-Ende (simuliert)", () => {
     expect(rep.totals.cost_usd).toBeCloseTo(28 * (400e-6 + 200 * 4e-6));
     expect(rep.vote_checks.every((v) => v.validity === "valid" && v.evidence_found === 7)).toBe(true);
 
+    // Beide Quellstände im Bericht (Konzept 12); bei --dev der Commit des Suite-Checkouts
+    expect(rep.suite.commit).toBe("s".repeat(40));
     const md = await readFile(join(res.out_dir, "calibration.md"), "utf8");
     expect(md).toContain("keine Freigabe");
+    expect(md).toContain(`(${"s".repeat(40)})`);
     expect(md).toContain("gemeinsame Abweichungen");
     const json = JSON.parse(await readFile(join(res.out_dir, "calibration.json"), "utf8"));
     expect(json.calibration_report_version).toBe(1);
@@ -326,5 +332,25 @@ describe("calibrate Ende-zu-Ende (simuliert)", () => {
     const res = await runCalibration(await options(await buildSuite(dir, items), { mode: "vorpruefung", itemIds: ["a1-g1", "a1-g2"], config: CalibrationConfig.parse({ ...CONFIG, budget_eur: 10 }) }));
     expect(res.stop_reason).toMatch(/Experiment gestoppt: Kosten über Reservierung/);
     expect(res.report.calls.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("gitCommit", () => {
+  it("liefert Commit, +dirty bei verändertem Stand, sonst unbekannt", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "t01-git-"));
+    try {
+      expect(gitCommit(repo)).toBe("unbekannt");
+      const git = (...a: string[]) => execFileSync("git", a, { cwd: repo, stdio: "ignore" });
+      git("init", "-q");
+      await writeFile(join(repo, "f.txt"), "a");
+      git("add", "f.txt");
+      git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "x");
+      const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      expect(gitCommit(repo)).toBe(head);
+      await writeFile(join(repo, "f.txt"), "b");
+      expect(gitCommit(repo)).toBe(`${head}+dirty`);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 });
