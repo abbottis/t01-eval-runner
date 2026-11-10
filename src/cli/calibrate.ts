@@ -7,7 +7,7 @@ import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
 import { readProviderKey } from "./read-provider-key.ts";
-import { runnerState } from "./runner-state.ts";
+import { gitCommit, runnerState } from "./runner-state.ts";
 
 /**
  * `npm run calibrate -- --suite <pfad> (--lock <pfad> | --dev) --config <kalibrierung.yaml>
@@ -76,6 +76,7 @@ async function main(): Promise<number> {
     graderRunner: new DockerGraderRunner(),
     outRoot: resolve(values.out),
     runner: runnerState(),
+    suiteCommit: suite.provenance.mode === "dev_unreleased" ? gitCommit(suiteDir) : null,
   });
   const t = result.report.totals;
   console.log(JSON.stringify({ run_id: result.run_id, out_dir: result.out_dir, started: result.started, stop_reason: result.stop_reason, calls: t.calls, cost_eur: t.cost_eur }, null, 2));

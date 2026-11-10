@@ -61,6 +61,8 @@ export interface CalibrateOptions {
   graderRunner: GraderRunner;
   outRoot: string;
   runner: { version: string; commit: string };
+  /** Git-Commit des Suite-Checkouts bei `--dev` (Konzept 12: beide exakten Quellstände); bei `--lock` steht er in der Herkunft */
+  suiteCommit?: string | null;
   now?: () => number;
   fetchImpl?: typeof fetch;
   reconcileSleep?: (ms: number) => Promise<void>;
@@ -109,7 +111,7 @@ export interface CalibrationReport {
   stop_reason: string | null;
   created_at: string;
   runner: { version: string; commit: string };
-  suite: { suite_id: string; suite_version: string; provenance: LoadedSuite["provenance"] };
+  suite: { suite_id: string; suite_version: string; provenance: LoadedSuite["provenance"]; commit: string | null };
   pair: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string; provider_order: string[] | null; prompt_sha256: string; price: RoutePrice | null }> } | null;
   fx: FxRate;
   budget_eur: number;
@@ -472,7 +474,12 @@ export async function runCalibration(opts: CalibrateOptions): Promise<CalibrateR
       stop_reason: stopReason,
       created_at: iso(now()),
       runner: opts.runner,
-      suite: { suite_id: manifest.suite_id, suite_version: manifest.suite_version, provenance: opts.suite.provenance },
+      suite: {
+        suite_id: manifest.suite_id,
+        suite_version: manifest.suite_version,
+        provenance: opts.suite.provenance,
+        commit: opts.suite.provenance.mode === "locked" ? opts.suite.provenance.commit : (opts.suiteCommit ?? null),
+      },
       pair: pair
         ? {
             pair_id: pair.pair_id,

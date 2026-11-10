@@ -1,15 +1,18 @@
 import { execFileSync } from "node:child_process";
 
-/** Version und Commit des Runners; ein veränderter Arbeitsstand wird als +dirty gekennzeichnet. */
-export function runnerState(): { version: string; commit: string } {
-  const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
-  let commit = "unbekannt";
+/** Commit eines Git-Checkouts; ein veränderter Arbeitsstand wird als +dirty gekennzeichnet, außerhalb von Git „unbekannt“. */
+export function gitCommit(cwd?: string): string {
+  const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "ignore"] }).trim();
   try {
-    commit = git("rev-parse", "HEAD");
+    const commit = git("rev-parse", "HEAD");
     // Ein veränderter Arbeitsstand ist kein Commit-Stand und wird so gekennzeichnet (Konzept 12.3)
-    if (git("status", "--porcelain", "--untracked-files=no")) commit += "+dirty";
+    return git("status", "--porcelain", "--untracked-files=no") ? `${commit}+dirty` : commit;
   } catch {
-    /* außerhalb eines Git-Checkouts bleibt der Stand unbekannt */
+    return "unbekannt";
   }
-  return { version: process.env.npm_package_version ?? "unbekannt", commit };
+}
+
+/** Version und Commit des Runners. */
+export function runnerState(): { version: string; commit: string } {
+  return { version: process.env.npm_package_version ?? "unbekannt", commit: gitCommit() };
 }
