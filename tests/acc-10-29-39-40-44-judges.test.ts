@@ -66,6 +66,20 @@ describe("Abnahmetest 29: zwei Judges exakt 1:1", () => {
     expect(s.review_reasons).toContain("Differenz 4 Punkte");
   });
 
+  it("Mittelwert unter der Grenze, Judges uneinig mit gemeldetem Fehler: prüfbedürftig, nicht automatisch durchgefallen (Befund a1-f1)", () => {
+    // Technisch 6; A 15, B 16 → Mittel 15,5; beide melden einen kritischen Fehler
+    const flag = [{ id: "wrong_central_basis", evidence: "S. 49" }];
+    const s = aggregate({ criteria: SPECS, grades: [grade()], votes: [vote("a", [2, 0, 2, 1, 2, 2, 0], flag), vote("b", [2, 0, 2, 2, 2, 2, 0], flag)], scoring: SCORING });
+    expect(s.per_judge.map((p) => p.total)).toEqual([15, 16]);
+    expect(s).toMatchObject({ total: 15.5, pass: null, review_status: "needs_review" });
+    expect(s.review_reasons).toEqual(["Judges entscheiden Bestehen unterschiedlich", "kritischer Fehler gemeldet: wrong_central_basis"]);
+  });
+
+  it("Mittelwert unter der Grenze bei einigen Judges ohne Befund: automatisch durchgefallen", () => {
+    const s = aggregate({ criteria: SPECS, grades: [grade()], votes: [vote("a", [2, 0, 2, 0, 2, 2, 0]), vote("b", [2, 0, 2, 1, 2, 2, 0])], scoring: SCORING });
+    expect(s).toMatchObject({ total: 14.5, pass: false, review_status: "automatic" });
+  });
+
   it("Mittelwert erlaubt halbe Punkte ohne Rundung", () => {
     const s = aggregate({ criteria: SPECS, grades: [grade()], votes: [vote("a", [2, 2, 2, 2, 2, 2, 1]), vote("b", [2, 2, 2, 2, 2, 2, 2])], scoring: SCORING });
     expect(s.criteria.find((c) => c.id === "C10")!.points).toBe(1.5);

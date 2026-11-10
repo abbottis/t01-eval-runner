@@ -138,7 +138,6 @@ interface LoadedItem {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
-const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /** Kalibrierset und Referenzen laden; Prüfsummen jeder Referenz gegen das Set. */
 export async function loadCalibrationSet(suite: LoadedSuite, suiteDir: string): Promise<{ items: LoadedItem[]; issues: string[] }> {
@@ -239,12 +238,40 @@ export function calibrationWorstCaseUsd(judgments: number, judges: JudgeConfig[]
   return { usd: per * judgments, missing };
 }
 
-/** Prüft, ob die Belegstellen einer Stimme wörtlich im Material vorkommen. */
+/** Für den Belegvergleich: Anführungszeichen und Markdown-Auszeichnung entfernen, Leerraum zusammenfassen. */
+export function normEvidence(s: string): string {
+  return s.replace(/[„“”"«»‚‘’`*_#]/g, "").replace(/\s+/g, " ").trim();
+}
+
+const QUOTED = /[„“"«]([^„“”"«»]{8,}?)[“”"»]/g;
+const SEPARATORS = /\s+\/\s+|;\s+|\[(?:\.\.\.|…)\]|\.\.\.|…/;
+
+/**
+ * Teilstellen einer Belegangabe: Judges setzen Anführungszeichen, stellen Hinweise wie „Artikel:“ voran oder reihen
+ * mehrere Stellen mit „/“, „;“ oder Auslassungen aneinander (Befund Vorprüfung 2026-11-10). Zitierte Spannen gelten
+ * einzeln, sonst wird an diesen Trennern geteilt. Teile unter 8 Zeichen zählen nicht.
+ */
+export function evidenceSegments(evidence: string): string[] {
+  const quoted = [...evidence.matchAll(QUOTED)].map((m) => m[1]!);
+  const parts = quoted.length ? quoted : [evidence];
+  return parts.flatMap((p) => p.split(SEPARATORS)).map(normEvidence).filter((p) => p.length >= 8);
+}
+
+/** Prüft je Belegstelle, ob alle ihre Teilstellen wörtlich (normalisiert) im Material stehen. */
 export function evidenceCheck(vote: JudgeVoteResult, input: JudgeInput | null): { found: number; total: number } {
   if (!vote.vote || !input) return { found: 0, total: 0 };
-  const material = norm(input.material.map((m) => m.text).join("\n"));
+  const material = normEvidence(input.material.map((m) => m.text).join("\n"));
   const evidences = [...vote.vote.criteria.map((c) => c.evidence), ...vote.vote.critical_flags.filter((f) => f.triggered).map((f) => f.evidence)];
-  const found = evidences.filter((e) => norm(e).length > 0 && material.includes(norm(e))).length;
+  const located = (seg: string) => {
+    if (material.includes(seg)) return true;
+    // Vorangestellter Hinweis wie „Artikel: …“ oder „Material 1, Maßnahme 1: …“
+    const colon = seg.indexOf(": ");
+    return colon > 0 && colon <= 40 && material.includes(seg.slice(colon + 2));
+  };
+  const found = evidences.filter((e) => {
+    const segs = evidenceSegments(e);
+    return segs.length > 0 && segs.every(located);
+  }).length;
   return { found, total: evidences.length };
 }
 
