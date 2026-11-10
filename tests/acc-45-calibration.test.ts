@@ -144,6 +144,33 @@ describe("Worst Case und Belege", () => {
     expect(evidenceSegments("„kurz“")).toEqual([]);
   });
 
+  it("Groß/Klein, PDF-Silbentrennung, Einfügungen in Klammern und Montagen über Absätze (Befund Kalibrierung 2026-11-10)", () => {
+    const text = [
+      "Bewertungsregel: Hier gilt: keine erfundene Korrektur, nicht ohne Beleg als Druckfehler erklären.",
+      "In dieser Welle wurde erfragt, ob das Unternehmen im Zeit- raum 2022–2024 KI ge- nutzt hat. Bitkom- und ifo-Werte folgen.",
+      "Zudem beruhen Q2 und Q3 auf derselben Bitkom-Befragung.",
+      "## CHANGES.md",
+      "berlinOffsetMinutes hat die Sommerzeit nach Monaten bestimmt.",
+      "Die Umstellung in Europe/Berlin erfolgt aber am letzten Sonntag.",
+      "Jetzt wird der Umstellungszeitpunkt allgemein berechnet.",
+    ].join("\n");
+    const input = { judge_input_version: 1 as const, task_id: "A1", material: [{ label: "Material", text }] };
+    const v = (evidence: string): JudgeVoteResult => ({ judge_id: "a", model: "a/m", status: "valid", attempts: 1, error: null, vote: { criteria: [{ id: "C4", points: 2, evidence, reason: "r" }], critical_flags: [] } });
+    const ok = (e: string) => expect(evidenceCheck(v(e), input)).toEqual({ found: 1, total: 1 });
+    const no = (e: string) => expect(evidenceCheck(v(e), input)).toEqual({ found: 0, total: 1 });
+    ok("„Keine erfundene Korrektur, nicht ohne Beleg als Druckfehler erklären“");
+    ok("„ob das Unternehmen im Zeitraum 2022–2024 KI genutzt hat“");
+    ok("„Bitkom- und ifo-Werte folgen.“");
+    ok("Q2 und Q3 [beruhen] auf derselben Bitkom-Befragung.");
+    ok("berlinOffsetMinutes hat die Sommerzeit nach Monaten bestimmt. Jetzt wird der Umstellungszeitpunkt allgemein berechnet.");
+    ok("berlinOffsetMinutes hat die Sommerzeit nach Monaten bestimmt.\nJetzt wird der Umstellungszeitpunkt allgemein berechnet.");
+    // Weiterhin nicht gefunden: erfundener Satz, erfundener zweiter Satz einer Montage, Paraphrase
+    no("„Wer jetzt nicht einsteigt, verliert den Anschluss.“");
+    no("berlinOffsetMinutes hat die Sommerzeit nach Monaten bestimmt. Der Fehler betraf nur das Jahr 2026 allein.");
+    no("Q2 und Q3 [beruhen] auf zwei getrennten Befragungen.");
+    no("im Zeitraum 2022 bis 2024 genutzt");
+  });
+
   it("Belegstelle zählt nur, wenn sie wörtlich im Material steht", () => {
     const input = { judge_input_version: 1 as const, task_id: "A1", material: [{ label: "Artikel", text: "Text mit Beleg   C4 und\nBeleg C5." }] };
     expect(evidenceCheck(vote("a", FULL), input)).toEqual({ found: 2, total: 7 });

@@ -238,35 +238,54 @@ export function calibrationWorstCaseUsd(judgments: number, judges: JudgeConfig[]
   return { usd: per * judgments, missing };
 }
 
-/** Für den Belegvergleich: Anführungszeichen und Markdown-Auszeichnung entfernen, Leerraum zusammenfassen. */
+/**
+ * Für den Belegvergleich: Anführungszeichen, Markdown-Auszeichnung und weiche Trennstriche entfernen, Leerraum
+ * zusammenfassen, Kleinschreibung (Befund Kalibrierung 2026-11-10: Judges ändern Groß/Klein am Satzanfang).
+ */
 export function normEvidence(s: string): string {
-  return s.replace(/[„“”"«»‚‘’`*_#]/g, "").replace(/\s+/g, " ").trim();
+  return s.replace(/\u00ad/g, "").replace(/[„“”"«»‚‘’`*_#]/g, "").replace(/\s+/g, " ").trim().toLocaleLowerCase("de");
+}
+
+/** Silbentrennung aus PDF-Text auflösen („Zeit- raum“ → „Zeitraum“); nur für das Material, als zweite Lesart. */
+export function dehyphenate(s: string): string {
+  return s.replace(/(\p{L})- (\p{Ll})/gu, "$1$2");
 }
 
 const QUOTED = /[„“"«]([^„“”"«»]{8,}?)[“”"»]/g;
-const SEPARATORS = /\s+\/\s+|;\s+|\[(?:\.\.\.|…)\]|\.\.\.|…/;
+/** „ / “, „; “, Auslassungen und redaktionelle Einfügungen wie „[beruhen]“ trennen Teilstellen. */
+const SEPARATORS = /\s+\/\s+|;\s+|\[[^\]\n]{0,40}\]|\.\.\.|…/;
+/** Zeilenumbrüche und Satzgrenzen: Judges setzen wörtliche Sätze aus verschiedenen Absätzen ohne „…“ zusammen. */
+const SENTENCE_BREAKS = /\n+|(?<=[.!?])\s+(?=[\p{Lu}\d])/u;
 
 /**
- * Teilstellen einer Belegangabe: Judges setzen Anführungszeichen, stellen Hinweise wie „Artikel:“ voran oder reihen
- * mehrere Stellen mit „/“, „;“ oder Auslassungen aneinander (Befund Vorprüfung 2026-11-10). Zitierte Spannen gelten
- * einzeln, sonst wird an diesen Trennern geteilt. Teile unter 8 Zeichen zählen nicht.
+ * Teilstellen einer Belegangabe: Judges setzen Anführungszeichen, stellen Hinweise wie „Artikel:“ voran, reihen
+ * mehrere Stellen mit „/“, „;“ oder Auslassungen aneinander (Befund Vorprüfung 2026-11-10), fügen Wörter in eckigen
+ * Klammern ein oder montieren Sätze aus verschiedenen Absätzen (Befund Kalibrierung 2026-11-10). Zitierte Spannen
+ * gelten einzeln, sonst wird an diesen Trennern und an Satzgrenzen geteilt. Jeder Satz muss für sich wörtlich im
+ * Material stehen; Teile unter 8 Zeichen zählen nicht.
  */
 export function evidenceSegments(evidence: string): string[] {
   const quoted = [...evidence.matchAll(QUOTED)].map((m) => m[1]!);
   const parts = quoted.length ? quoted : [evidence];
-  return parts.flatMap((p) => p.split(SEPARATORS)).map(normEvidence).filter((p) => p.length >= 8);
+  return parts
+    .flatMap((p) => p.split(SEPARATORS))
+    .flatMap((p) => p.split(SENTENCE_BREAKS))
+    .map(normEvidence)
+    .filter((p) => p.length >= 8);
 }
 
 /** Prüft je Belegstelle, ob alle ihre Teilstellen wörtlich (normalisiert) im Material stehen. */
 export function evidenceCheck(vote: JudgeVoteResult, input: JudgeInput | null): { found: number; total: number } {
   if (!vote.vote || !input) return { found: 0, total: 0 };
-  const material = normEvidence(input.material.map((m) => m.text).join("\n"));
+  const raw = input.material.map((m) => m.text).join("\n");
+  const materials = [normEvidence(raw), normEvidence(dehyphenate(raw.replace(/\s+/g, " ")))];
   const evidences = [...vote.vote.criteria.map((c) => c.evidence), ...vote.vote.critical_flags.filter((f) => f.triggered).map((f) => f.evidence)];
+  const inMaterial = (seg: string) => materials.some((m) => m.includes(seg));
   const located = (seg: string) => {
-    if (material.includes(seg)) return true;
+    if (inMaterial(seg)) return true;
     // Vorangestellter Hinweis wie „Artikel: …“ oder „Material 1, Maßnahme 1: …“
     const colon = seg.indexOf(": ");
-    return colon > 0 && colon <= 40 && material.includes(seg.slice(colon + 2));
+    return colon > 0 && colon <= 40 && inMaterial(seg.slice(colon + 2));
   };
   const found = evidences.filter((e) => {
     const segs = evidenceSegments(e);
