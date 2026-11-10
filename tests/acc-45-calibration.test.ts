@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CalibrationConfig, type CalibrationReference, FxRate, RoutePrice } from "../contracts/index.ts";
 import { type CalibrationJudgment, computeMetrics } from "../src/calibration/metrics.ts";
-import { calibrationWorstCaseUsd, evidenceCheck, type CalibrateOptions, runCalibration } from "../src/calibration/run.ts";
+import { calibrationWorstCaseUsd, evidenceCheck, evidenceSegments, type CalibrateOptions, runCalibration } from "../src/calibration/run.ts";
 import { parseCalibrationConfig } from "../src/calibration/config.ts";
 import { aggregate } from "../src/grading/aggregate.ts";
 import type { JudgeVoteResult } from "../src/grading/judge.ts";
@@ -131,6 +131,19 @@ describe("Worst Case und Belege", () => {
     expect(wc.usd).toBeCloseTo(10 * 2 * 2 * 0.016);
     expect(calibrationWorstCaseUsd(1, suite.manifest.judges!.judges, {}).missing).toEqual(["judge-a", "judge-b"]);
   });
+  it("Belege mit Anführungszeichen, Vorsatz, Trennern und Markdown im Material (Befund Vorprüfung 2026-11-10)", () => {
+    const text = "## Hinweis zu den Quellen\nDie ausgewerteten Studien messen Unterschiedliches.\n1. **Landingpage für Google Search überarbeiten.** Der Leadeinbruch Mitte Oktober zeigt etwas.";
+    const input = { judge_input_version: 1 as const, task_id: "A1", material: [{ label: "Artikel", text }] };
+    const v = (evidence: string): JudgeVoteResult => ({ judge_id: "a", model: "a/m", status: "valid", attempts: 1, error: null, vote: { criteria: [{ id: "C4", points: 2, evidence, reason: "r" }], critical_flags: [] } });
+    expect(evidenceCheck(v("„Hinweis zu den Quellen“ / „Die ausgewerteten Studien messen Unterschiedliches.“"), input)).toEqual({ found: 1, total: 1 });
+    expect(evidenceCheck(v("Artikel: „Landingpage für Google Search überarbeiten. Der Leadeinbruch Mitte Oktober zeigt etwas.“"), input)).toEqual({ found: 1, total: 1 });
+    expect(evidenceCheck(v("Material 1, Maßnahme 1: Landingpage für Google Search überarbeiten. […] Mitte Oktober zeigt etwas."), input)).toEqual({ found: 1, total: 1 });
+    // Eine nicht vorhandene Teilstelle macht den ganzen Beleg ungültig
+    expect(evidenceCheck(v("„Hinweis zu den Quellen“; „Diese Stelle gibt es nicht im Material“"), input)).toEqual({ found: 0, total: 1 });
+    // Teilstellen unter 8 Zeichen zählen nicht
+    expect(evidenceSegments("„kurz“")).toEqual([]);
+  });
+
   it("Belegstelle zählt nur, wenn sie wörtlich im Material steht", () => {
     const input = { judge_input_version: 1 as const, task_id: "A1", material: [{ label: "Artikel", text: "Text mit Beleg   C4 und\nBeleg C5." }] };
     expect(evidenceCheck(vote("a", FULL), input)).toEqual({ found: 2, total: 7 });

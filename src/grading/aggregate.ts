@@ -157,9 +157,11 @@ export function aggregate(input: AggregateInput): JudgedScore {
   if (proven.length) {
     return { ...base, pass: false, review_status: semantic.length && input.votes.length ? reviewStatusOf(reasons()) : null, review_reasons: reasons(), detail: `kritischer Fehler nachgewiesen: ${[...new Set(proven.map((f) => f.id))].join(", ")} (${points})` };
   }
-  // Grenze selbst mit vollen Punkten auf allen offenen Kriterien unerreichbar
-  const reachable = technicalPoints + 2 * technicalOpen.length + (bothValid ? meanPart : 2 * semantic.length);
-  if (reachable < scoring.pass_threshold) {
+  // Grenze selbst mit vollen Punkten auf allen offenen Kriterien unerreichbar. Liegen beide Stimmen vor, entscheiden
+  // die Prüfregeln (Konzept 6.2): Uneinigkeit über Bestehen oder ein gemeldeter Fehler bleibt prüfbedürftig, auch wenn
+  // der Mittelwert unter der Grenze liegt (Befund Vorprüfung 2026-11-10, a1-f1: 15/16, Mittel 15,5).
+  const reachable = technicalPoints + 2 * technicalOpen.length + 2 * semantic.length;
+  if (!bothValid && reachable < scoring.pass_threshold) {
     return { ...base, pass: false, review_status: null, review_reasons: [], detail: `Grenze ${scoring.pass_threshold} auch mit offenen Kriterien unerreichbar (${points})` };
   }
   if (technicalOpen.length) {
