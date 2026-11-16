@@ -40,7 +40,7 @@ Plan C.1–C.6 vorgelegt 2026-11-08; C.1 freigegeben 2026-11-08 (Entwurf `/mnt/p
 | Schritt | Ort | Inhalt | Stand |
 |---|---|---|---|
 | C.1 | Cloud | Judge-Laufzeit: Paar und Kriterien im Manifest, gebündelter Aufruf über den Proxy (Rolle `judge`), Zusammenführung nach Konzept 6.2, Prüfstatus, Prüfliste, Judgekosten in der Startregel | umgesetzt, Tests grün (nur simuliert) |
-| C.2 | Suite | Rubriken, Judgeprompts und Kalibrierartefakte für A1, A2, A6 | offen |
+| C.2 | Suite | Rubriken, Judgeprompts und Kalibrierartefakte für A1, A2, A6 | abgeschlossen (Suite-Repo, 24 geprüfte Referenzen; Paar 1.0 seit 2026-11-16) |
 | C.3a | Cloud | Kalibrier- und Vorprüfungsbefehl `calibrate` (Plan `/mnt/project-files/etappe-c/kalibrierung-plan.md`, freigegeben 2026-11-08): Verträge Kalibrierset und Referenz, Kalibrier-Konfiguration, Metriken nach Abnahmetest 45, Routenpreis bei fester Route, Pflicht-Reasoning aus `/models`, Kostenstopp bei Abrechnung über Reservierung | umgesetzt, Tests grün (nur simuliert) |
 | C.3 | MacBook | Vorprüfung (8 Aufrufe) und Kalibrierung mit echten Kosten; Paar openai/gpt-6.1-sol + google/gemini-3.8-flash, Kalibrierbudget 10 EUR (Tobias, 2026-11-08) | abgeschlossen 2026-11-16: Paar t01-judges-1 als 1.0 eingefroren (Tobias), Kalibrierkosten gesamt etwa 9,55 EUR |
 
