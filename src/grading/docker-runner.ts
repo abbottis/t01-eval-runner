@@ -25,6 +25,8 @@ export interface DockerGraderRunnerOptions {
   limits?: Partial<Record<GraderImageKind, GraderContainerLimits>>;
   /** docker-Aufruf, austauschbar für Tests. */
   dockerFn?: typeof docker;
+  /** Wartezeiten beim Zeitlimit (Tests): Nachlauf des docker-Clients und Höchstdauer des Entfernens. */
+  timing?: { detachMs: number; removeTimeoutMs: number };
 }
 
 export class DockerGraderRunner implements GraderRunner {
@@ -61,16 +63,48 @@ export class DockerGraderRunner implements GraderRunner {
     const name = `t01-grader-${spec.taskId.toLowerCase().replace(/[^a-z0-9-]/g, "-")}-${randomBytes(3).toString("hex")}`;
     const args = this.args(spec, name);
     let timedOut = false;
+    let kill: Promise<unknown> | undefined;
+    let detach: ReturnType<typeof setTimeout> | undefined;
+    const client = new AbortController();
     const timer = setTimeout(() => {
       timedOut = true;
-      void run(["rm", "-f", name]);
+      // Container hart entfernen; hängt der docker-Client danach noch, wird er nach DETACH_MS beendet
+      kill = run(["rm", "-f", name]).catch(() => {}).finally(() => {
+        detach = setTimeout(() => client.abort(), this.opts.timing?.detachMs ?? DETACH_MS);
+      });
     }, spec.timeoutMs);
     try {
-      const r = await run(args);
+      const r = await run(args, { signal: client.signal }).catch((e: unknown) => {
+        if (timedOut) return { code: null, stdout: Buffer.alloc(0), stderr: String(e) };
+        throw e;
+      });
       return { code: timedOut ? null : r.code, timedOut, stderrTail: r.stderr.slice(-2000) };
     } finally {
       clearTimeout(timer);
-      await run(["rm", "-f", name]);
+      // Erst das laufende Entfernen abwarten, dann erneut entfernen und prüfen, bis der Container weg ist
+      await kill;
+      clearTimeout(detach);
+      await removeContainer(run, name, this.opts.timing?.removeTimeoutMs ?? REMOVE_TIMEOUT_MS);
     }
+  }
+}
+
+/** Nach dem Entfernen beim Zeitlimit: so lange darf der docker-Client noch zum Beenden brauchen. */
+const DETACH_MS = 10_000;
+const REMOVE_TIMEOUT_MS = 15_000;
+
+/**
+ * Entfernt den Container und wartet, bis Docker ihn nicht mehr listet. Ein zweites `rm -f` während einer laufenden
+ * Entfernung meldet „removal already in progress“ und kehrt zurück, bevor der Container weg ist (unter OrbStack
+ * beobachtet, B.3-Zeitlimit-Test zeitweise rot).
+ */
+async function removeContainer(run: typeof docker, name: string, timeoutMs: number): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    await run(["rm", "-f", name]).catch(() => {});
+    const r = await run(["ps", "-aq", "--filter", `name=^${name}$`]).catch(() => null);
+    if (r && r.code === 0 && r.stdout.toString().trim() === "") return;
+    if (Date.now() >= end) return;
+    await new Promise((res) => setTimeout(res, 250));
   }
 }
