@@ -170,6 +170,20 @@ describe("R3b: Ausführungsphase (simuliertes docker)", () => {
     expect((await runJson()).artifact).toMatchObject({ present: false, problem: "keine reguläre Datei", sha256: null });
   });
 
+  it("Arbeitsordner unter einem Symlink-Pfad (wie /var → /private/var auf macOS): Artefakt wird gelesen", async () => {
+    await writeFile(join(workDir, "workflow.json"), await readFile(join(FIX, "workflow-ok.json")));
+    await symlink(root, join(root, "..", `${root.split("/").pop()}-link`));
+    const linked = join(root, "..", `${root.split("/").pop()}-link`, "t-a7", "work");
+    try {
+      const c = { ...ctx(), workDir: linked };
+      expect(await new DockerN8nExecution({ dockerFn: fakeDocker().fn }).run(c, { build: BUILD, deadlineMs: Date.now() + 60_000 })).toEqual({ kind: "completed" });
+      expect((await runJson()).artifact).toMatchObject({ present: true, problem: null });
+      expect((await runJson()).import.status).toBe("ok");
+    } finally {
+      await rm(join(root, "..", `${root.split("/").pop()}-link`), { force: true });
+    }
+  });
+
   it("Webhook nicht nach Vertrag (GET): Import läuft, Fälle nicht", async () => {
     const wf = JSON.parse(await readFile(join(FIX, "workflow-ok.json"), "utf8"));
     wf.nodes[0].parameters.httpMethod = "GET";

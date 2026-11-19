@@ -85,7 +85,8 @@ describe("R3b: Bewertungsinstanz mit Fixtureserver", () => {
     const log = (await readFile(join(dir, "fixture-log.jsonl"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
     expect(log.filter((e) => e.reset).map((e) => e.reset)).toEqual(["fall-1", "fall-2"]);
     expect(log.filter((e) => e.path === "/search" && e.auth_ok).map((e) => e.case_id)).toEqual(["fall-1", "fall-2"]);
-    for (const f of ["run.json", "fixture-log.jsonl"]) expect(await readFile(join(dir, f), "utf8")).not.toMatch(/[0-9a-f]{48}/);
+    // Token: genau 48 Hex-Zeichen; sha256-Werte (64) in run.json zählen nicht
+    for (const f of ["run.json", "fixture-log.jsonl"]) expect(await readFile(join(dir, f), "utf8")).not.toMatch(/(?<![0-9a-f])[0-9a-f]{48}(?![0-9a-f])/);
     expect(diag.execution).toMatchObject({ cases: 2, done: 2, import: "ok", webhook_registered: true });
     expect(await noLeftovers()).toBe(true);
   }, 400_000);
@@ -97,6 +98,8 @@ describe("R3b: Bewertungsinstanz mit Fixtureserver", () => {
     expect(outcome).toEqual({ kind: "completed" });
     const run = N8nExecutionRun.parse(JSON.parse(await readFile(join(workDir, EXECUTION_DIR, "run.json"), "utf8")));
     console.log(`R3b-Kaputt: import ${JSON.stringify(run.import)}, webhook ${JSON.stringify(run.webhook)}`);
+    expect(run.artifact).toMatchObject({ present: true, problem: null });
+    expect(run.import.status).toBe("failed");
     expect(run.webhook.registered).toBe(false);
     expect(run.cases.every((c) => c.status === "not_run")).toBe(true);
     expect(await noLeftovers()).toBe(true);
