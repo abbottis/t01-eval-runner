@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import type { ResolvedGraderImage } from "../sandbox/grader-images.ts";
 import { join } from "node:path";
 import type { FxRate, RoutePrice, TrialStatus } from "../../contracts/index.ts";
 import type { Ledger, RequestRow, Role } from "../accounting/ledger.ts";
@@ -14,6 +15,8 @@ import type { SuiteProvenance } from "../suite/load.ts";
 export interface RunManifest {
   runner_version: string;
   runner_commit: string;
+  /** Laufzeitimages der Grader mit Versionen und Image-ID (C.4/R2); fehlt bei Läufen ohne Grader-Images */
+  grader_images?: ResolvedGraderImage[];
   suite: { suite_id: string; suite_version: string; package_sha256: string; provenance: SuiteProvenance };
   profile_id: string;
   model: string;
