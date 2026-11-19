@@ -52,6 +52,11 @@ export interface TrialContext {
 export interface TrialDiagnostics {
   /** Werkzeuge, die Pi tatsächlich registriert hat (C.4/R1) */
   tools?: string[];
+  /** A7: Aufrufe des Validatorwerkzeugs (inklusive abgelehnter) und davon ausgeführte Importe (Konzept 8.3, Abnahmetest 28) */
+  validator_calls?: number;
+  validator_imports?: number;
+  /** A7: Kurzfassung der Ausführungsphase (Einzelheiten in _execution/run.json) */
+  execution?: { cases: number; done: number; import: string; webhook_registered: boolean; run_ms: number };
 }
 
 export type AdapterOutcome =

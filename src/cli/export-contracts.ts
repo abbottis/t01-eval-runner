@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { CalibrationConfig, CalibrationReference, CalibrationSet, GradeFile, HumanReview, JudgeInput, JudgeVote, Profile, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
+import { CalibrationConfig, CalibrationReference, CalibrationSet, GradeFile, HumanReview, JudgeInput, JudgeVote, N8nCases, N8nExecutionRun, Profile, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
 
 /** Erzeugt die JSON-Schemata in contracts/json/, damit die Suite ohne TypeScript validieren kann. */
 export const CONTRACTS = {
@@ -15,6 +15,8 @@ export const CONTRACTS = {
   "calibration-set.v1": CalibrationSet,
   "calibration-reference.v1": CalibrationReference,
   "calibration-config.v1": CalibrationConfig,
+  "n8n-cases.v1": N8nCases,
+  "n8n-execution-run.v1": N8nExecutionRun,
 } as const;
 
 export function renderContract(schema: z.ZodType): string {

@@ -82,6 +82,8 @@ export interface PiTrialOptions {
   retry?: { maxRetries: number; baseDelayMs: number };
   /** Freigegebene Werkzeuge (Manifest `tools`); ohne Angabe alle vier. Nicht genannte Werkzeuge werden nicht registriert. */
   tools?: readonly PiToolName[];
+  /** Zusätzliche Werkzeuge, die im Runner-Prozess laufen (A7: validate_workflow); nie lokale Datei- oder Shellzugriffe. */
+  extraTools?: ToolDefinition[];
 }
 
 export interface PiTrialSession {
@@ -157,8 +159,8 @@ export async function createPiTrialSession(opts: PiTrialOptions): Promise<PiTria
       resourceLoader,
       sessionManager: SessionManager.inMemory(opts.executor.workDir),
       settingsManager,
-      tools,
-      customTools: createWorkspaceTools(opts.executor, tools),
+      tools: [...tools, ...(opts.extraTools ?? []).map((t) => t.name)],
+      customTools: [...createWorkspaceTools(opts.executor, tools), ...(opts.extraTools ?? [])],
     });
 
     return {
