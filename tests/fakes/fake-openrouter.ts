@@ -45,6 +45,8 @@ export class FakeOpenRouter {
   private readonly queue: Scenario[] = [];
   /** Antworten des Generation-Endpoints je ID. */
   readonly generations = new Map<string, unknown>();
+  /** Einträge für GET /models (Modellkatalog); null = Endpoint nicht simuliert. */
+  models: unknown[] | null = null;
   private server: Server | null = null;
   baseUrl = "";
 
@@ -83,6 +85,10 @@ export class FakeOpenRouter {
       const data = this.generations.get(id);
       if (!data) return void res.writeHead(404).end(JSON.stringify({ error: { message: "not found" } }));
       return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data }));
+    }
+
+    if (url.pathname.endsWith("/models") && this.models) {
+      return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: this.models }));
     }
 
     const s = this.queue.shift();
