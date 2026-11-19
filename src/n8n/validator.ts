@@ -184,7 +184,7 @@ export class DockerN8nImportBackend implements N8nImportBackend {
       "run", "--rm", "-i", "--name", name, "--label", `${SANDBOX_LABEL}=1`, "--label", "t01.role=n8n-validate",
       "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
       "--pids-limit", "512", "--memory", "1g", "--cpus", "1",
-      "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m", "--tmpfs", "/home/node/.n8n:rw,nosuid,nodev,size=256m", "--tmpfs", "/home/node/.cache:rw,nosuid,nodev,size=64m",
+      "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m", "--tmpfs", "/home/node/.n8n:rw,nosuid,nodev,size=256m,uid=1000,gid=1000", "--tmpfs", "/home/node/.cache:rw,nosuid,nodev,size=64m,uid=1000,gid=1000",
       ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
       "--entrypoint", "sh", this.opts.image ?? N8N_IMAGE, "-c", script,
     ];
