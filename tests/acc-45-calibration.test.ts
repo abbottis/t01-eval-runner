@@ -272,7 +272,8 @@ describe("calibrate Ende-zu-Ende (simuliert)", () => {
     // Kein Modellname, kein Preis im Judge-Prompt
     const prompt = JSON.stringify(fake.requests.find((r) => r.path.endsWith("/chat/completions"))!.body.messages);
     expect(prompt).not.toMatch(/familie-|judge-a|USD/);
-  });
+    // 28 simulierte Judge-Aufrufe: lokal ~2 s, auf GitHub-Runnern über 5 s (CI-Lauf zu #23); eigenes Zeitlimit
+  }, 30_000);
 
   it("volle Kalibrierung lehnt Referenzen ab, die nicht als geprüft markiert sind", async () => {
     const items = DEFAULT_ITEMS.map((i) => (i.id === "a1-g2" ? { ...i, ref: { ...i.ref!, reviewed: false } } : i));
