@@ -39,6 +39,9 @@ export const GraderRef = z
     entrypoint: RelPath,
     // Höchstlaufzeit des Graderprozesses; der Runner kürzt sie auf die verbleibende globale Deadline (Konzept 8.1)
     timeout_seconds: z.number().int().positive().optional(),
+    // Laufzeitimage des Graders (C.4/R2): node = Node-22-Image wie A6 (Standard); browser = vom Runner gebautes Image
+    // mit Node 22, Playwright, Chromium und axe-core (A5). Versionen stehen im Runner und im Ergebnismanifest.
+    image: z.enum(["node", "browser"]).optional(),
   })
   .refine((g) => g.kind !== "deterministic" || g.timeout_seconds !== undefined, {
     message: "deterministischer Grader braucht timeout_seconds",
@@ -194,6 +197,7 @@ export type SuiteManifest = z.infer<typeof SuiteManifest>;
 export type TaskEntry = z.infer<typeof TaskEntry>;
 export type GraderRef = z.infer<typeof GraderRef>;
 export type PiToolName = z.infer<typeof PiToolName>;
+export type GraderImageKind = NonNullable<GraderRef["image"]>;
 export type Scoring = z.infer<typeof Scoring>;
 export type CriterionSpec = z.infer<typeof CriterionSpec>;
 export type JudgeConfig = z.infer<typeof JudgeConfig>;

@@ -1,6 +1,6 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { GradeFile, JUDGE_INPUT_FILE, JudgeInput, type JudgePair, type Scoring, type TaskEntry } from "../../contracts/index.ts";
+import { GradeFile, type GraderImageKind, JUDGE_INPUT_FILE, JudgeInput, type JudgePair, type Scoring, type TaskEntry } from "../../contracts/index.ts";
 import type { Grader, GradeResult } from "../controller/screen.ts";
 import { formatIssues } from "../util/zod-issues.ts";
 import { aggregate } from "./aggregate.ts";
@@ -33,6 +33,8 @@ export interface GraderRunSpec {
   timeoutMs: number;
   /** Ausgabedatei unter /out; Standard grade.json, beim Judge-Grader judge-input.json */
   outFile?: string;
+  /** Laufzeitimage aus dem Manifest (C.4/R2); Standard node */
+  image?: GraderImageKind;
 }
 
 export interface GraderRunResult {
@@ -104,6 +106,7 @@ export class SuiteGrader implements Grader {
         artifactsDir: input.workDir,
         outDir,
         timeoutMs: Math.min(ref.timeout_seconds! * 1000, left),
+        image: ref.image ?? "node",
       });
       if (res.timedOut) throw new Error(`${ref.entrypoint}: Zeitlimit überschritten`);
       if (res.code !== 0) throw new Error(`${ref.entrypoint}: Exit ${res.code ?? "ohne Code"}${res.stderrTail ? `: ${res.stderrTail.slice(-300)}` : ""}`);
@@ -193,6 +196,7 @@ export class SuiteGrader implements Grader {
       outDir,
       timeoutMs: Math.min((ref.timeout_seconds ?? DEFAULT_JUDGE_PREP_TIMEOUT_SECONDS) * 1000, left),
       outFile: JUDGE_INPUT_FILE,
+      image: ref.image ?? "node",
     });
     if (res.timedOut) throw new Error(`${ref.entrypoint}: Zeitlimit überschritten`);
     if (res.code !== 0) throw new Error(`${ref.entrypoint}: Exit ${res.code ?? "ohne Code"}${res.stderrTail ? `: ${res.stderrTail.slice(-300)}` : ""}`);

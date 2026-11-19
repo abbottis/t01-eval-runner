@@ -1,4 +1,5 @@
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import type { ResolvedGraderImage } from "../sandbox/grader-images.ts";
 import { join } from "node:path";
 import {
   CalibrationReference,
@@ -60,7 +61,7 @@ export interface CalibrateOptions {
   judgePrices: Record<string, RoutePrice>;
   graderRunner: GraderRunner;
   outRoot: string;
-  runner: { version: string; commit: string };
+  runner: { version: string; commit: string; grader_images?: ResolvedGraderImage[] };
   /** Git-Commit des Suite-Checkouts bei `--dev` (Konzept 12: beide exakten Quellstände); bei `--lock` steht er in der Herkunft */
   suiteCommit?: string | null;
   now?: () => number;
@@ -110,7 +111,7 @@ export interface CalibrationReport {
   started: boolean;
   stop_reason: string | null;
   created_at: string;
-  runner: { version: string; commit: string };
+  runner: { version: string; commit: string; grader_images?: ResolvedGraderImage[] };
   suite: { suite_id: string; suite_version: string; provenance: LoadedSuite["provenance"]; commit: string | null };
   pair: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string; provider_order: string[] | null; prompt_sha256: string; price: RoutePrice | null }> } | null;
   fx: FxRate;
