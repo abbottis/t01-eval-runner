@@ -74,6 +74,8 @@ export interface WorkflowValidatorOptions {
 export class WorkflowValidator {
   private calls = 0;
   private imports = 0;
+  /** Aufrufe laufen nacheinander, auch wenn das Modell mehrere in einer Antwort schickt (Pi führt sie parallel aus) */
+  private queue: Promise<unknown> = Promise.resolve();
   constructor(private readonly opts: WorkflowValidatorOptions) {}
 
   get callCount(): number {
@@ -83,7 +85,17 @@ export class WorkflowValidator {
     return this.imports;
   }
 
-  async validate(path: string, signal?: AbortSignal): Promise<{ text: string; status: ValidatorStatus }> {
+  /**
+   * Ein Validatoraufruf. Mehrere gleichzeitige Aufrufe werden in Eingangsreihenfolge nacheinander ausgeführt:
+   * höchstens eine Validierungsinstanz zur Zeit, Nummer und Protokollzeile in Aufrufreihenfolge (Abnahmetest 28).
+   */
+  validate(path: string, signal?: AbortSignal): Promise<{ text: string; status: ValidatorStatus }> {
+    const p = this.queue.then(() => this.validateOne(path, signal));
+    this.queue = p.catch(() => {});
+    return p;
+  }
+
+  private async validateOne(path: string, signal?: AbortSignal): Promise<{ text: string; status: ValidatorStatus }> {
     const call = ++this.calls;
     const max = this.opts.build.validator_max_calls;
     const startedAt = new Date((this.opts.now ?? Date.now)()).toISOString();
