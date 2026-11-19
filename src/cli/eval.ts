@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { FxRate } from "../../contracts/index.ts";
 import { type Runtime, runScreen, type TaskAdapter } from "../controller/screen.ts";
 import { DockerGraderRunner } from "../grading/docker-runner.ts";
+import { GraderImageMissing, graderImageKinds, resolveGraderImages } from "../sandbox/grader-images.ts";
 import { SuiteGrader } from "../grading/suite-grader.ts";
 import { N8nAdapter } from "../n8n/adapter.ts";
 import { PI_IMAGES, PiAdapter } from "../pi/adapter.ts";
@@ -78,16 +79,28 @@ async function main(): Promise<number> {
     return 2;
   }
 
+  // Grader-Images der gewählten Aufgaben vor jedem Kandidatenrequest auflösen (C.4/R2, Konzept 12.3)
+  const selected = suite.manifest.tasks.filter((t) => !values.task || values.task.includes(t.task_id));
+  let graderImages: Awaited<ReturnType<typeof resolveGraderImages>>;
+  try {
+    graderImages = await resolveGraderImages(graderImageKinds(selected));
+  } catch (e) {
+    if (e instanceof GraderImageMissing) {
+      console.error(`nicht gestartet: ${e.message}`);
+      return 3;
+    }
+    throw e;
+  }
+
   // Je Aufgabe ein SuiteGrader: deterministische Grader und das Judge-Material isoliert im Container ohne Netz,
   // Judges über den Proxy (Etappe C.1).
-  const graderRunner = new DockerGraderRunner();
+  const graderRunner = new DockerGraderRunner({ images: graderImages });
   const judges = suite.manifest.judges;
   const graders = Object.fromEntries(
     suite.manifest.tasks.map((t) => [t.task_id, new SuiteGrader({ runner: graderRunner, scoring: suite.manifest.scoring, ...(judges ? { judges } : {}) })]),
   );
   // Judgetarife: bei fester Route der Endpunktpreis, sonst /models; fehlt einer, lehnt die Startregel ab
   const routes = await resolveJudgeRoutes(baseUrl, judges);
-  const selected = suite.manifest.tasks.filter((t) => !values.task || values.task.includes(t.task_id));
   if (routes.blockers.length && selected.some((t) => t.graders.some((g) => g.kind === "judge"))) {
     console.error(`nicht gestartet: ${routes.blockers.join("; ")}`);
     return 3;
@@ -108,7 +121,7 @@ async function main(): Promise<number> {
     planned: { judge_eur: 0, setup_eur: 0 },
     judgePrices,
     outRoot: resolve(values.out),
-    runner: runnerState(),
+    runner: { ...runnerState(), grader_images: Object.values(graderImages) },
     ...(values.task ? { taskIds: values.task } : {}),
   });
   console.log(JSON.stringify({ run_id: result.run_id, out_dir: result.out_dir, started: result.started, stop_reason: result.stop_reason, coverage: result.coverage }, null, 2));

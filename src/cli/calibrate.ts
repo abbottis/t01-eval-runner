@@ -4,6 +4,7 @@ import { FxRate } from "../../contracts/index.ts";
 import { loadCalibrationConfig } from "../calibration/config.ts";
 import { type CalibrationMode, runCalibration } from "../calibration/run.ts";
 import { DockerGraderRunner } from "../grading/docker-runner.ts";
+import { GraderImageMissing, graderImageKinds, resolveGraderImages } from "../sandbox/grader-images.ts";
 import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
 import { readProviderKey } from "./read-provider-key.ts";
@@ -56,6 +57,18 @@ async function main(): Promise<number> {
     return 3;
   }
 
+  // Grader-Images vor dem ersten Judge-Aufruf auflösen (C.4/R2); Kalibrierung nutzt dieselben Grader wie der Screen
+  let graderImages: Awaited<ReturnType<typeof resolveGraderImages>>;
+  try {
+    graderImages = await resolveGraderImages(graderImageKinds(suite.manifest.tasks));
+  } catch (e) {
+    if (e instanceof GraderImageMissing) {
+      console.error(`nicht gestartet: ${e.message}`);
+      return 3;
+    }
+    throw e;
+  }
+
   const envName = config.provider.api_key_env;
   const apiKey = values["key-file"] ? await readProviderKey(resolve(values["key-file"])) : process.env[envName];
   if (!apiKey) {
@@ -73,9 +86,9 @@ async function main(): Promise<number> {
     apiKey,
     upstreamBaseUrl: baseUrl,
     judgePrices: routes.prices,
-    graderRunner: new DockerGraderRunner(),
+    graderRunner: new DockerGraderRunner({ images: graderImages }),
     outRoot: resolve(values.out),
-    runner: runnerState(),
+    runner: { ...runnerState(), grader_images: Object.values(graderImages) },
     suiteCommit: suite.provenance.mode === "dev_unreleased" ? gitCommit(suiteDir) : null,
   });
   const t = result.report.totals;

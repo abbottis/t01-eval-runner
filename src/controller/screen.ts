@@ -13,6 +13,7 @@ import { DEFAULT_REASONING_SHARE } from "../proxy/params.ts";
 import { ModelProxy } from "../proxy/server.ts";
 import { buildReport, type RunManifest, writeReport } from "../reporting/report.ts";
 import { buildReviewList, renderReviewMarkdown } from "../reporting/review.ts";
+import type { ResolvedGraderImage } from "../sandbox/grader-images.ts";
 import { ProxyJudgePanel } from "./judge-panel.ts";
 import type { LoadedSuite } from "../suite/load.ts";
 
@@ -142,7 +143,8 @@ export interface ScreenOptions {
   /** Tarife der Judges je judge_id; Pflicht, sobald eine gewählte Aufgabe einen Judge-Grader hat. */
   judgePrices?: Record<string, RoutePrice>;
   outRoot: string;
-  runner: { version: string; commit: string };
+  /** Runnerstand; grader_images aus der Startprüfung (C.4/R2) */
+  runner: { version: string; commit: string; grader_images?: ResolvedGraderImage[] };
   taskIds?: string[];
   experimentId?: string;
   now?: () => number;
@@ -376,6 +378,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       const manifest: RunManifest = {
         runner_version: opts.runner.version,
         runner_commit: opts.runner.commit,
+        ...(opts.runner.grader_images ? { grader_images: opts.runner.grader_images } : {}),
         suite: {
           suite_id: opts.suite.manifest.suite_id,
           suite_version: opts.suite.manifest.suite_version,
