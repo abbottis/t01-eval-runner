@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { N8nAllowlist, RUNNER_API_MAJOR, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
+import { N8nAllowlist, N8nCases, RUNNER_API_MAJOR, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
 import { formatIssues } from "../util/zod-issues.ts";
 import { packageSha256, sha256File } from "./package-hash.ts";
 
@@ -74,7 +74,7 @@ export async function loadSuite(opts: LoadSuiteOptions): Promise<LoadedSuite> {
       }
       if (actual !== ref.sha256) issues.push(`${task.task_id}: Prüfsumme weicht ab: ${ref.path}`);
     }
-    // A7: Fixtureserver muss im Suitepaket liegen (Paketprüfsumme deckt ihn ab); Allowlist muss lesbar sein
+    // A7: Fixtureserver muss im Suitepaket liegen (Paketprüfsumme deckt ihn ab); Allowlist und Fälle müssen gültig sein
     if (build) {
       try {
         await readFile(join(dir, build.fixture_server.entrypoint));
@@ -85,6 +85,11 @@ export async function loadSuite(opts: LoadSuiteOptions): Promise<LoadedSuite> {
         N8nAllowlist.parse(JSON.parse(await readFile(join(dir, build.allowlist.path), "utf8")));
       } catch (e) {
         issues.push(`${task.task_id}: Allowlist ungültig: ${build.allowlist.path} (${(e as Error).message.slice(0, 200)})`);
+      }
+      try {
+        N8nCases.parse(JSON.parse(await readFile(join(dir, build.fixture_server.cases.path), "utf8")));
+      } catch (e) {
+        issues.push(`${task.task_id}: Fälle ungültig: ${build.fixture_server.cases.path} (${(e as Error).message.slice(0, 200)})`);
       }
     }
   }

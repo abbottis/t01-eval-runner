@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "cases_version": {
+      "type": "number",
+      "const": 1
+    },
+    "cases": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "payload": {},
+          "timeout_seconds": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 240
+          }
+        },
+        "required": [
+          "case_id",
+          "payload",
+          "timeout_seconds"
+        ],
+        "additionalProperties": {}
+      }
+    }
+  },
+  "required": [
+    "cases_version",
+    "cases"
+  ],
+  "additionalProperties": false
+}
