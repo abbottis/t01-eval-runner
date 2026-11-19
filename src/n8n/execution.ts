@@ -228,10 +228,12 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-/** Liest das Artefakt nur als reguläre Datei innerhalb des Arbeitsordners; vermerkt Probleme im Protokoll. */
+/** Liest das Artefakt nur als reguläre Datei innerhalb des Arbeitsordners (kein Symlink unterhalb des Ordners); vermerkt Probleme im Protokoll. */
 async function readArtifact(workDir: string, artifact: string, rec: N8nExecutionRun): Promise<string | null> {
-  const p = normalize(join(workDir, artifact));
-  if (!p.startsWith(workDir + sep)) {
+  // Arbeitsordner selbst auflösen: Symlinks oberhalb (z. B. /var → /private/var auf macOS) sind erlaubt, darunter nicht
+  const root = await realpath(workDir);
+  const p = normalize(join(root, artifact));
+  if (!p.startsWith(root + sep)) {
     rec.artifact.problem = "Pfad außerhalb des Arbeitsordners";
     return null;
   }

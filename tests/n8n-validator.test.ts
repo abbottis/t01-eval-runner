@@ -253,7 +253,7 @@ describe("R3a: Validierungsinstanz (simuliertes docker)", () => {
     const r = await new DockerN8nImportBackend({ credential: "t01-services", dockerFn: fn }).importAndPublish(prepareForImport(await okText(), "__T01_SERVICES_BASE_URL__"));
     expect(r).toEqual({ status: "ok", message: "" });
     const s = calls[0]!.args.join(" ");
-    for (const part of ["run --rm -i", "--network none", "--read-only", "--cap-drop ALL", "--user 1000:1000", "import:workflow", "publish:workflow", "N8N_BLOCK_ENV_ACCESS_IN_NODE=true"]) expect(s).toContain(part);
+    for (const part of ["run --rm -i", "--network none", "--read-only", "--cap-drop ALL", "--user 1000:1000", "import:workflow", "publish:workflow", "N8N_BLOCK_ENV_ACCESS_IN_NODE=true", "/home/node/.n8n:rw,nosuid,nodev,size=256m,uid=1000,gid=1000"]) expect(s).toContain(part);
     expect(s).toMatch(/n8nio\/n8n:2\.44\.5@sha256:/);
     const input = JSON.parse(calls[0]!.input!);
     expect(input.c[0]).toMatchObject({ id: "t01-services", type: "httpHeaderAuth" });
