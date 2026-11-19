@@ -1,0 +1,7 @@
+{
+  "cases_version": 1,
+  "cases": [
+    { "case_id": "fall-1", "payload": { "q": "eins" }, "timeout_seconds": 30, "erwartung": "nur für den Grader" },
+    { "case_id": "fall-2", "payload": { "q": "zwei" }, "timeout_seconds": 30 }
+  ]
+}

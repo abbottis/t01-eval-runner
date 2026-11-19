@@ -68,7 +68,7 @@ describe("R3a: Vertrag n8n_build", () => {
       dir = await mkdtemp(join(tmpdir(), "t01-a7-suite-"));
       await cp(SUITE_MINI, dir, { recursive: true });
       await cp(join(FIX, "allowed-nodes.json"), join(dir, "allowed-nodes.json"));
-      await writeFile(join(dir, "cases.json"), '{"cases":[]}\n');
+      await cp(join(FIX, "cases.json"), join(dir, "cases.json"));
       await writeFile(join(dir, "fixture-server.mjs"), "// Platzhalter\n");
     });
     afterEach(async () => {
@@ -86,7 +86,7 @@ describe("R3a: Vertrag n8n_build", () => {
       await write({});
       expect((await loadSuite({ dir, devMode: true })).manifest.tasks.map((t) => t.task_id)).toContain("A7");
     });
-    it("stoppt bei falscher Prüfsumme, fehlendem Fixtureserver oder ungültiger Allowlist", async () => {
+    it("stoppt bei falscher Prüfsumme, fehlendem Fixtureserver, ungültiger Allowlist oder ungültigen Fällen", async () => {
       await write({ fixture_server: { entrypoint: "fehlt.mjs", cases: { path: "cases.json", sha256: "1".repeat(64) } } });
       const e = await loadSuite({ dir, devMode: true }).catch((x) => x);
       expect(e).toBeInstanceOf(SuiteContractError);
@@ -95,6 +95,9 @@ describe("R3a: Vertrag n8n_build", () => {
       await writeFile(join(dir, "allowed-nodes.json"), '{"nodes":["x"]}');
       await write({});
       expect((await loadSuite({ dir, devMode: true }).catch((x) => x)).message).toContain("Allowlist ungültig");
+      await writeFile(join(dir, "cases.json"), '{"cases_version":1,"cases":[{"case_id":"a","payload":1,"timeout_seconds":5},{"case_id":"a","payload":2,"timeout_seconds":5}]}');
+      await write({});
+      expect((await loadSuite({ dir, devMode: true }).catch((x) => x)).message).toContain("Fälle ungültig: cases.json");
     });
   });
 });

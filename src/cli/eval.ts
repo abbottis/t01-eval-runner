@@ -6,6 +6,8 @@ import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { GraderImageMissing, graderImageKinds, resolveGraderImages } from "../sandbox/grader-images.ts";
 import { SuiteGrader } from "../grading/suite-grader.ts";
 import { N8nAdapter } from "../n8n/adapter.ts";
+import { DockerN8nExecution } from "../n8n/execution.ts";
+import { PiN8nAdapter } from "../n8n/pi-n8n-adapter.ts";
 import { PI_IMAGES, PiAdapter } from "../pi/adapter.ts";
 import { loadProfile } from "../profile/load.ts";
 import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
@@ -22,12 +24,13 @@ import { runnerState } from "./runner-state.ts";
  * und wird nie ausgegeben. Der Wechselkurs wird ausdrücklich angegeben und im Ergebnis gespeichert.
  */
 
-// Adapter je Ausführungsweg: n8n seit B.2, Pi (A2 mit Rechenwerkzeugen, A6 mit Node) seit B.3; pi_n8n (A7) folgt.
+// Adapter je Ausführungsweg: n8n seit B.2, Pi (A2 mit Rechenwerkzeugen, A6 mit Node) seit B.3, pi_n8n (A7) seit C.4/R3.
 // Ohne passenden Adapter stoppt der Lauf vor dem ersten Kandidatenrequest.
 const ADAPTERS: Partial<Record<Runtime, TaskAdapter>> = {
   n8n: new N8nAdapter(),
   pi: new PiAdapter({ image: PI_IMAGES.pi }),
   pi_container: new PiAdapter({ image: PI_IMAGES.pi_container }),
+  pi_n8n: new PiN8nAdapter({ execution: new DockerN8nExecution() }),
 };
 
 async function main(): Promise<number> {
