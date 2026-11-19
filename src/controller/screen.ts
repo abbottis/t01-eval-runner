@@ -43,6 +43,14 @@ export interface TrialContext {
   signal: AbortSignal;
   /** Code des letzten kontrollierten Proxy-Stopps (403) dieses Trials, sonst null; für Clients ohne Fehlerkörper (n8n). */
   lastProxyStop(): string | null;
+  /** Diagnosewerte für den Ergebnisdatensatz (z. B. freigegebene Werkzeuge); unabhängig vom Ausgang des Trials. */
+  reportDiagnostics?(d: TrialDiagnostics): void;
+}
+
+/** Diagnosewerte je Trial im Ergebnisdatensatz (Konzept 8.3); ohne Einfluss auf Status oder Bewertung. */
+export interface TrialDiagnostics {
+  /** Werkzeuge, die Pi tatsächlich registriert hat (C.4/R1) */
+  tools?: string[];
 }
 
 export type AdapterOutcome =
@@ -100,6 +108,7 @@ export interface TrialRecord {
   finished_at: string | null;
   elapsed_ms: number | null;
   grade: GradeResult | null;
+  diagnostics?: TrialDiagnostics;
 }
 
 export interface ScreenResult {
@@ -301,6 +310,9 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         thinking,
         signal: abort.signal,
         lastProxyStop: () => proxy.lastStop(trialId),
+        reportDiagnostics: (d) => {
+          rec.diagnostics = { ...rec.diagnostics, ...d };
+        },
       });
     } catch (e) {
       outcome = { kind: "infra_error", reason: `Adapter: ${(e as Error).message}` };

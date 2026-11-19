@@ -16,6 +16,7 @@ import {
   SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { PiToolName } from "../../contracts/index.ts";
 import type { WorkspaceExecutor } from "../sandbox/executor.ts";
 
 /**
@@ -23,7 +24,8 @@ import type { WorkspaceExecutor } from "../sandbox/executor.ts";
  * Kein eigener Agentenloop. Festlegungen (Plan A.3):
  * - Session, Einstellungen, Zugangsdaten und Modellkatalog nur im Speicher; `~/.pi` wird nicht gelesen.
  * - Eigener ResourceLoader: keine Extensions (damit auch kein MCP/Codemode), Skills, Prompt-Templates oder Kontextdateien.
- * - Explizite Tools read, bash, edit, write; alle laufen über den WorkspaceExecutor (Container), nie lokal.
+ * - Explizite Tools: read, bash, edit, write oder die im Manifest freigegebene Teilmenge (`tools`, C.4/R1);
+ *   alle laufen über den WorkspaceExecutor (Container), nie lokal.
  * - Einziger Modellzugang ist der lokale Proxy mit dem Trial-Token; das Modell bestimmt der Proxy, nicht Pi.
  * - Kompaktierung aus. HTTP-Retries in pi-ai aus; Session-Retries klein und sichtbar, damit jeder
  *   Wiederholungsversuch als eigener Request durch den Proxy läuft und im Kostenbuch steht (Abnahmetest 25).
@@ -33,8 +35,15 @@ import type { WorkspaceExecutor } from "../sandbox/executor.ts";
 export const PI_PROVIDER_ID = "t01-proxy";
 /** Platzhalter-Modell-ID; der Proxy ersetzt das Modell durch das an den Trial gebundene. */
 export const PI_MODEL_ID = "trial-model";
-/** Die vier Tools, die Pi im Trial erhält. Grep/Find/Ls würden lokal laufen und sind deshalb nicht dabei. */
-export const PI_TOOLS = ["read", "bash", "edit", "write"] as const;
+/** Die vier Tools, die Pi im Trial höchstens erhält. Grep/Find/Ls würden lokal laufen und sind deshalb nicht dabei. */
+export const PI_TOOLS = ["read", "bash", "edit", "write"] as const satisfies readonly PiToolName[];
+
+/** Freigegebene Werkzeuge in fester Reihenfolge; ohne Angabe alle vier. Doppelte oder leere Listen lehnt schon der Vertrag ab. */
+export function resolvePiTools(tools?: readonly PiToolName[]): PiToolName[] {
+  if (!tools) return [...PI_TOOLS];
+  if (tools.length === 0) throw new Error("Pi: mindestens ein Werkzeug erforderlich");
+  return PI_TOOLS.filter((t) => tools.includes(t));
+}
 
 /**
  * Standardanteil des Trial-Outputrahmens, den Pi je Request höchstens anfragt (SPEC, offener Punkt 6, Variante a).
@@ -71,6 +80,8 @@ export interface PiTrialOptions {
   thinkingLevel?: ThinkingLevel;
   /** Session-Retries von Pi bei 5xx/429/Transportfehlern. Jeder Versuch ist ein eigener Proxy-Request. */
   retry?: { maxRetries: number; baseDelayMs: number };
+  /** Freigegebene Werkzeuge (Manifest `tools`); ohne Angabe alle vier. Nicht genannte Werkzeuge werden nicht registriert. */
+  tools?: readonly PiToolName[];
 }
 
 export interface PiTrialSession {
@@ -81,6 +92,7 @@ export interface PiTrialSession {
 export async function createPiTrialSession(opts: PiTrialOptions): Promise<PiTrialSession> {
   // Vor allem anderen prüfen: ein zu großer Wert soll stoppen, bevor ein Request entsteht
   const maxTokens = piMaxTokensPerRequest(opts.trialMaxOutputTokens, opts.model?.maxTokens);
+  const tools = resolvePiTools(opts.tools);
   // Leeres, privates agentDir: Pi legt hier ggf. Laufzeitdateien ab; Nutzerkonfiguration bleibt unberührt
   const agentDir = await mkdtemp(join(tmpdir(), "t01-pi-"));
   try {
@@ -145,8 +157,8 @@ export async function createPiTrialSession(opts: PiTrialOptions): Promise<PiTria
       resourceLoader,
       sessionManager: SessionManager.inMemory(opts.executor.workDir),
       settingsManager,
-      tools: [...PI_TOOLS],
-      customTools: createWorkspaceTools(opts.executor),
+      tools,
+      customTools: createWorkspaceTools(opts.executor, tools),
     });
 
     return {
@@ -162,36 +174,37 @@ export async function createPiTrialSession(opts: PiTrialOptions): Promise<PiTria
   }
 }
 
-/** Pi-Tools mit eigenen Operations: Ausführung im Arbeitsbereich statt auf dem Host. */
-export function createWorkspaceTools(ex: WorkspaceExecutor): ToolDefinition[] {
+/** Pi-Tools mit eigenen Operations: Ausführung im Arbeitsbereich statt auf dem Host. Nur die freigegebenen werden erzeugt. */
+export function createWorkspaceTools(ex: WorkspaceExecutor, tools: readonly PiToolName[] = PI_TOOLS): ToolDefinition[] {
   const cwd = ex.workDir;
-  return [
-    createReadToolDefinition(cwd, {
+  const all: Record<PiToolName, unknown> = {
+    read: createReadToolDefinition(cwd, {
       operations: {
         readFile: (p) => ex.readFile(p),
         access: (p) => ex.access(p, "read"),
       },
     }),
-    createWriteToolDefinition(cwd, {
+    write: createWriteToolDefinition(cwd, {
       operations: {
         writeFile: (p, c) => ex.writeFile(p, c),
         mkdir: (d) => ex.mkdir(d),
       },
     }),
-    createEditToolDefinition(cwd, {
+    edit: createEditToolDefinition(cwd, {
       operations: {
         readFile: (p) => ex.readFile(p),
         writeFile: (p, c) => ex.writeFile(p, c),
         access: (p) => ex.access(p, "write"),
       },
     }),
-    createBashToolDefinition(cwd, {
+    bash: createBashToolDefinition(cwd, {
       operations: {
         // Die von Pi übergebene Host-Umgebung (env) wird bewusst nicht weitergereicht
         exec: (command, dir, { onData, signal, timeout }) =>
           ex.exec(command, { cwd: dir, onData, ...(signal ? { signal } : {}), ...(timeout !== undefined ? { timeoutSec: timeout } : {}) }),
       },
     }),
-    // Die Fabriken liefern spezifisch typisierte Definitionen; customTools erwartet die allgemeine Form
-  ] as unknown as ToolDefinition[];
+  };
+  // Die Fabriken liefern spezifisch typisierte Definitionen; customTools erwartet die allgemeine Form
+  return resolvePiTools(tools).map((t) => all[t]) as unknown as ToolDefinition[];
 }

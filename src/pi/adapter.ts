@@ -4,7 +4,8 @@ import { performance } from "node:perf_hooks";
 import type { AdapterOutcome, TaskAdapter, TrialContext } from "../controller/screen.ts";
 import { PI_CALC_IMAGE, PI_NODE_IMAGE } from "../sandbox/images.ts";
 import { TrialSandbox, WORK_DIR } from "../sandbox/trial-sandbox.ts";
-import { createPiTrialSession, type PiTrialSession, type ThinkingLevel } from "./trial-session.ts";
+import type { PiToolName } from "../../contracts/index.ts";
+import { createPiTrialSession, type PiTrialSession, resolvePiTools, type ThinkingLevel } from "./trial-session.ts";
 
 /**
  * Adapter für runtime `pi` (A2, Rechenwerkzeuge) und `pi_container` (A6, Node-Laufzeit), Etappe B.3.
@@ -15,11 +16,31 @@ import { createPiTrialSession, type PiTrialSession, type ThinkingLevel } from ".
  * Endzustand für den Grader ist der Inhalt von `ctx.workDir`.
  */
 
-/** Rahmen-Systemprompt des Runners: nur Arbeitsumgebung und Werkzeuge, keine Aufgabeninhalte (die kommen aus dem Briefing). */
-export const PI_SYSTEM_PROMPT = [
-  `Du bearbeitest eine Arbeitsaufgabe. Dein Arbeitsverzeichnis ist ${WORK_DIR}; dort liegen die Eingaben, und dort gehören alle Ergebnisse hin.`,
-  "Werkzeuge: read, write, edit und bash (Shell im Arbeitsverzeichnis). Es gibt keinen Internetzugang.",
-].join("\n");
+/** Beschreibung je Werkzeug im Rahmen-Systemprompt. */
+const TOOL_LABELS: Record<PiToolName, string> = {
+  read: "read",
+  write: "write",
+  edit: "edit",
+  bash: "bash (Shell im Arbeitsverzeichnis)",
+};
+
+/**
+ * Rahmen-Systemprompt des Runners: nur Arbeitsumgebung und Werkzeuge, keine Aufgabeninhalte (die kommen aus dem Briefing).
+ * Nennt nur die freigegebenen Werkzeuge (Manifest `tools`, C.4/R1).
+ */
+export function piSystemPrompt(tools?: readonly PiToolName[]): string {
+  const allowed = resolvePiTools(tools);
+  // Reihenfolge wie im Rahmenprompt bis C.4: read, write, edit, bash
+  const names = (["read", "write", "edit", "bash"] as const).filter((t) => allowed.includes(t)).map((t) => TOOL_LABELS[t]);
+  const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} und ${names.at(-1)!}`;
+  return [
+    `Du bearbeitest eine Arbeitsaufgabe. Dein Arbeitsverzeichnis ist ${WORK_DIR}; dort liegen die Eingaben, und dort gehören alle Ergebnisse hin.`,
+    `Werkzeuge: ${list}. Es gibt keinen Internetzugang.`,
+  ].join("\n");
+}
+
+/** Rahmen-Systemprompt mit allen vier Werkzeugen (Aufgaben ohne `tools`). */
+export const PI_SYSTEM_PROMPT = piSystemPrompt();
 
 /** Image je Ausführungsweg; exakt gepinnt (src/sandbox/images.ts). */
 export const PI_IMAGES = { pi: PI_CALC_IMAGE, pi_container: PI_NODE_IMAGE } as const;
@@ -78,7 +99,8 @@ export class PiAdapter implements TaskAdapter {
           token: ctx.token,
           trialMaxOutputTokens: ctx.task.limits.max_output_tokens,
           executor: sandbox.executor,
-          systemPrompt: PI_SYSTEM_PROMPT,
+          systemPrompt: piSystemPrompt(ctx.task.tools),
+          ...(ctx.task.tools ? { tools: ctx.task.tools } : {}),
           model: { maxTokens: ctx.maxOutputTokensPerRequest, reasoning: ctx.thinking.mode !== "off" },
           thinkingLevel: piThinkingLevel(ctx.thinking),
           retry: this.opts.retry ?? { maxRetries: 1, baseDelayMs: 2_000 },
@@ -88,6 +110,9 @@ export class PiAdapter implements TaskAdapter {
         return { kind: "infra_error", reason: `Umgebung: ${redact((e as Error).message)}` };
       }
       if (ctx.signal.aborted) return { kind: "limit_stopped", reason: "Bearbeitungszeit abgelaufen" };
+      // Tatsächlich registrierte Werkzeuge aus der Session, nicht aus dem Manifest abgeschrieben (C.4/R1)
+      log.tools = pi.session.getActiveToolNames();
+      ctx.reportDiagnostics?.({ tools: pi.session.getActiveToolNames() });
 
       pi.session.subscribe((e: any) => {
         if (e.type === "tool_execution_start") events.tool_calls.push(e.toolName ?? "?");

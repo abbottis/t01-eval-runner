@@ -111,6 +111,9 @@ export const JudgePair = z
     if (a.family.toLowerCase() === b.family.toLowerCase()) ctx.addIssue({ code: "custom", message: "beide Judges gehören derselben Familie an", path: ["judges"] });
   });
 
+/** Werkzeuge, die der Pi-Adapter einer Aufgabe geben kann (Konzept 4.1, z. B. A4 „Pi, begrenzte Tools“). */
+export const PiToolName = z.enum(["read", "bash", "edit", "write"]);
+
 export const TaskEntry = z.object({
   task_id: TaskId,
   title: z.string().min(1),
@@ -127,6 +130,13 @@ export const TaskEntry = z.object({
   workflow: FileRef.optional(),
   // Kriterien mit Prüfart. Pflicht, sobald die Aufgabe einen Judge-Grader hat.
   criteria: z.array(CriterionSpec).optional(),
+  // Nur Pi-Wege (pi, pi_container, pi_n8n): freigegebene Werkzeuge. Pi registriert nur diese, der Rahmen-Systemprompt
+  // nennt nur diese. Fehlt das Feld, gelten alle vier (Verhalten bis C.4).
+  tools: z
+    .array(PiToolName)
+    .min(1)
+    .refine((ts) => new Set(ts).size === ts.length, { message: "Werkzeug doppelt" })
+    .optional(),
 });
 
 export const SuiteManifest = z
@@ -155,6 +165,9 @@ export const SuiteManifest = z
       if (t.runtime === "n8n" && !t.workflow) {
         ctx.addIssue({ code: "custom", message: `${t.task_id}: runtime n8n braucht workflow`, path: ["tasks"] });
       }
+      if (t.runtime === "n8n" && t.tools) {
+        ctx.addIssue({ code: "custom", message: `${t.task_id}: tools gilt nur für Pi-Wege, nicht für runtime n8n`, path: ["tasks"] });
+      }
       const hasJudge = t.graders.some((g) => g.kind === "judge");
       if (t.graders.filter((g) => g.kind === "judge").length > 1) {
         ctx.addIssue({ code: "custom", message: `${t.task_id}: höchstens ein Judge-Grader je Aufgabe (ein gebündelter Auftrag, Konzept 6.1)`, path: ["tasks"] });
@@ -180,6 +193,7 @@ export const SuiteManifest = z
 export type SuiteManifest = z.infer<typeof SuiteManifest>;
 export type TaskEntry = z.infer<typeof TaskEntry>;
 export type GraderRef = z.infer<typeof GraderRef>;
+export type PiToolName = z.infer<typeof PiToolName>;
 export type Scoring = z.infer<typeof Scoring>;
 export type CriterionSpec = z.infer<typeof CriterionSpec>;
 export type JudgeConfig = z.infer<typeof JudgeConfig>;

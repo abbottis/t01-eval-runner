@@ -487,6 +487,19 @@
               ],
               "additionalProperties": false
             }
+          },
+          "tools": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "bash",
+                "edit",
+                "write"
+              ]
+            }
           }
         },
         "required": [
