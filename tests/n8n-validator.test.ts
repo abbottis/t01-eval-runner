@@ -187,6 +187,26 @@ describe("R3a: Validatorwerkzeug (Abnahmetest 28, Zählung und Protokoll)", () =
     expect(entries[5]).toMatchObject({ path: null, import_status: null });
   });
 
+  it("gleichzeitige Aufrufe (mehrere Werkzeugaufrufe in einer Antwort) laufen nacheinander; Protokoll in Aufrufreihenfolge", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const slow: N8nImportBackend = {
+      async importAndPublish() {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 20));
+        active--;
+        return { status: "ok", message: "" };
+      },
+    };
+    const { v, logFile } = await make(slow);
+    for (let i = 0; i < 3; i++) await v.validate("workflow.json");
+    const r = await Promise.all([4, 5, 6].map(() => v.validate("workflow.json")));
+    expect(r.map((x) => x.status)).toEqual(["ok", "ok", "rejected"]);
+    expect(maxActive).toBe(1);
+    expect((await log(logFile)).map((e) => [e.call, e.status])).toEqual([[1, "ok"], [2, "ok"], [3, "ok"], [4, "ok"], [5, "ok"], [6, "rejected"]]);
+  });
+
   it("bindet nur die Umgebung: Platzhalter ersetzt, feste ID, sonst unverändert", async () => {
     const backend = new FakeBackend();
     const { v } = await make(backend);
