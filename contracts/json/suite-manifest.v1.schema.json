@@ -495,6 +495,106 @@
               "additionalProperties": false
             }
           },
+          "n8n_build": {
+            "type": "object",
+            "properties": {
+              "artifact": {
+                "type": "string",
+                "minLength": 1
+              },
+              "allowlist": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "path",
+                  "sha256"
+                ],
+                "additionalProperties": false
+              },
+              "validator_max_calls": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              "build_minutes": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "run_minutes": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "placeholders": {
+                "type": "object",
+                "properties": {
+                  "base_url": {
+                    "type": "string",
+                    "pattern": "^__T01_[A-Z0-9_]+__$"
+                  },
+                  "credential": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]*$"
+                  }
+                },
+                "required": [
+                  "base_url",
+                  "credential"
+                ],
+                "additionalProperties": false
+              },
+              "fixture_server": {
+                "type": "object",
+                "properties": {
+                  "entrypoint": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "cases": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "sha256"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "entrypoint",
+                  "cases"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "artifact",
+              "allowlist",
+              "validator_max_calls",
+              "build_minutes",
+              "run_minutes",
+              "placeholders",
+              "fixture_server"
+            ],
+            "additionalProperties": false
+          },
           "tools": {
             "minItems": 1,
             "type": "array",

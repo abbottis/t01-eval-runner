@@ -1,0 +1,41 @@
+{
+  "name": "T01 Platzhalter Validator",
+  "nodes": [
+    {
+      "id": "7b1d2a52-0d2f-4d0e-9a51-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "7b1d2a52-0d2f-4d0e-9a51-0000000000aa",
+      "parameters": { "httpMethod": "POST", "path": "t01-probe", "responseMode": "lastNode", "options": {} }
+    },
+    {
+      "id": "7b1d2a52-0d2f-4d0e-9a51-000000000002",
+      "name": "Suche",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 0],
+      "parameters": {
+        "method": "GET",
+        "url": "__T01_SERVICES_BASE_URL__/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": { "httpHeaderAuth": { "id": "t01-services", "name": "t01-services" } }
+    },
+    {
+      "id": "7b1d2a52-0d2f-4d0e-9a51-000000000003",
+      "name": "Notiz",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, -200],
+      "parameters": { "content": "Platzhalter" }
+    }
+  ],
+  "connections": {
+    "Start": { "main": [[{ "node": "Suche", "type": "main", "index": 0 }]] }
+  },
+  "settings": {}
+}

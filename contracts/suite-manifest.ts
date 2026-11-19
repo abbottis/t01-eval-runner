@@ -114,6 +114,39 @@ export const JudgePair = z
     if (a.family.toLowerCase() === b.family.toLowerCase()) ctx.addIssue({ code: "custom", message: "beide Judges gehören derselben Familie an", path: ["judges"] });
   });
 
+/**
+ * A7 (runtime `pi_n8n`, C.4/R3, Runner-Vertrag C.4): Bau eines n8n-Workflows durch Pi mit Validatorwerkzeug,
+ * danach Ausführung in einer frischen Bewertungsinstanz mit dem Fixtureserver der Suite.
+ */
+export const N8nBuild = z
+  .object({
+    // Vom Kandidaten erzeugte Workflow-Datei im Arbeitsordner (relativ zu /work)
+    artifact: RelPath,
+    // Erlaubte Node-Typen ({"allowlist_version":1,"nodes":[…]}); der Validator meldet andere als Befund
+    allowlist: FileRef,
+    // Höchstzahl Validatoraufrufe je Trial (Konzept 4.1 A7, Abnahmetest 28: höchstens 5)
+    validator_max_calls: z.number().int().min(1).max(5),
+    // Bauphase einschließlich Validatoraufrufen und Ausführungsphase (Konzept 7.2: 6 + 4 von 10 Minuten)
+    build_minutes: z.number().positive(),
+    run_minutes: z.number().positive(),
+    placeholders: z.object({
+      // Wird in der Bewertungsinstanz textuell durch die URL des Fixtureservers ersetzt
+      base_url: z.string().regex(/^__T01_[A-Z0-9_]+__$/, "Platzhalter im Format __T01_…__"),
+      // Credential-ID/-Name (httpHeaderAuth, Authorization: Bearer <Wert je Trial>)
+      credential: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "Kleinbuchstaben, Ziffern, Bindestrich"),
+    }),
+    fixture_server: z.object({
+      entrypoint: RelPath,
+      cases: FileRef,
+    }),
+  });
+
+/** Erlaubte Node-Typen für A7 (`tasks/a7/allowed-nodes.json`, mit dem Suite-Thread abgestimmt): volle Typnamen, ohne typeVersion. */
+export const N8nAllowlist = z.object({
+  allowlist_version: z.literal(1),
+  nodes: z.array(z.string().regex(/^[@a-zA-Z0-9/_-]+\.[a-zA-Z0-9_]+$/, "voller Node-Typ, z. B. n8n-nodes-base.webhook")).min(1),
+});
+
 /** Werkzeuge, die der Pi-Adapter einer Aufgabe geben kann (Konzept 4.1, z. B. A4 „Pi, begrenzte Tools“). */
 export const PiToolName = z.enum(["read", "bash", "edit", "write"]);
 
@@ -135,6 +168,8 @@ export const TaskEntry = z.object({
   criteria: z.array(CriterionSpec).optional(),
   // Nur Pi-Wege (pi, pi_container, pi_n8n): freigegebene Werkzeuge. Pi registriert nur diese, der Rahmen-Systemprompt
   // nennt nur diese. Fehlt das Feld, gelten alle vier (Verhalten bis C.4).
+  // Nur runtime pi_n8n (A7): Bau- und Ausführungsvertrag
+  n8n_build: N8nBuild.optional(),
   tools: z
     .array(PiToolName)
     .min(1)
@@ -168,6 +203,15 @@ export const SuiteManifest = z
       if (t.runtime === "n8n" && !t.workflow) {
         ctx.addIssue({ code: "custom", message: `${t.task_id}: runtime n8n braucht workflow`, path: ["tasks"] });
       }
+      if (t.runtime === "pi_n8n" && !t.n8n_build) {
+        ctx.addIssue({ code: "custom", message: `${t.task_id}: runtime pi_n8n braucht n8n_build`, path: ["tasks"] });
+      }
+      if (t.runtime !== "pi_n8n" && t.n8n_build) {
+        ctx.addIssue({ code: "custom", message: `${t.task_id}: n8n_build gilt nur für runtime pi_n8n`, path: ["tasks"] });
+      }
+      if (t.n8n_build && t.n8n_build.build_minutes + t.n8n_build.run_minutes > t.limits.max_minutes) {
+        ctx.addIssue({ code: "custom", message: `${t.task_id}: build_minutes + run_minutes übersteigen max_minutes`, path: ["tasks"] });
+      }
       if (t.runtime === "n8n" && t.tools) {
         ctx.addIssue({ code: "custom", message: `${t.task_id}: tools gilt nur für Pi-Wege, nicht für runtime n8n`, path: ["tasks"] });
       }
@@ -197,6 +241,8 @@ export type SuiteManifest = z.infer<typeof SuiteManifest>;
 export type TaskEntry = z.infer<typeof TaskEntry>;
 export type GraderRef = z.infer<typeof GraderRef>;
 export type PiToolName = z.infer<typeof PiToolName>;
+export type N8nBuild = z.infer<typeof N8nBuild>;
+export type N8nAllowlist = z.infer<typeof N8nAllowlist>;
 export type GraderImageKind = NonNullable<GraderRef["image"]>;
 export type Scoring = z.infer<typeof Scoring>;
 export type CriterionSpec = z.infer<typeof CriterionSpec>;

@@ -33,7 +33,7 @@ const N8N_PORT = 5678;
 const STARTUP_TIMEOUT_MS = 120_000;
 
 /** Umgebung des n8n-Containers: alles abgeschaltet, was nach außen spricht oder Zugriff erweitert. */
-function n8nEnv(): Record<string, string> {
+export function n8nEnv(): Record<string, string> {
   return {
     N8N_ENCRYPTION_KEY: randomBytes(24).toString("hex"), // je Container neu; Datenverzeichnis ist ohnehin flüchtig
     N8N_LISTEN_ADDRESS: "127.0.0.1", // nur im Container erreichbar

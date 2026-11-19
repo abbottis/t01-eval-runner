@@ -1,0 +1,4 @@
+{
+  "allowlist_version": 1,
+  "nodes": ["n8n-nodes-base.webhook", "n8n-nodes-base.httpRequest", "n8n-nodes-base.set", "n8n-nodes-base.stickyNote"]
+}

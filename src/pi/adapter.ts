@@ -4,7 +4,9 @@ import { performance } from "node:perf_hooks";
 import type { AdapterOutcome, TaskAdapter, TrialContext } from "../controller/screen.ts";
 import { PI_CALC_IMAGE, PI_NODE_IMAGE } from "../sandbox/images.ts";
 import { TrialSandbox, WORK_DIR } from "../sandbox/trial-sandbox.ts";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { PiToolName } from "../../contracts/index.ts";
+import type { WorkspaceExecutor } from "../sandbox/executor.ts";
 import { createPiTrialSession, type PiTrialSession, resolvePiTools, type ThinkingLevel } from "./trial-session.ts";
 
 /**
@@ -28,7 +30,7 @@ const TOOL_LABELS: Record<PiToolName, string> = {
  * Rahmen-Systemprompt des Runners: nur Arbeitsumgebung und Werkzeuge, keine Aufgabeninhalte (die kommen aus dem Briefing).
  * Nennt nur die freigegebenen Werkzeuge (Manifest `tools`, C.4/R1).
  */
-export function piSystemPrompt(tools?: readonly PiToolName[]): string {
+export function piSystemPrompt(tools?: readonly PiToolName[], extraLines: readonly string[] = []): string {
   const allowed = resolvePiTools(tools);
   // Reihenfolge wie im Rahmenprompt bis C.4: read, write, edit, bash
   const names = (["read", "write", "edit", "bash"] as const).filter((t) => allowed.includes(t)).map((t) => TOOL_LABELS[t]);
@@ -36,6 +38,7 @@ export function piSystemPrompt(tools?: readonly PiToolName[]): string {
   return [
     `Du bearbeitest eine Arbeitsaufgabe. Dein Arbeitsverzeichnis ist ${WORK_DIR}; dort liegen die Eingaben, und dort gehören alle Ergebnisse hin.`,
     `Werkzeuge: ${list}. Es gibt keinen Internetzugang.`,
+    ...extraLines,
   ].join("\n");
 }
 
@@ -58,9 +61,17 @@ export function proxyRejectionCode(errorMessage: string | undefined): string | n
   return /"code"\s*:\s*"([a-z_]+)"/.exec(errorMessage)?.[1] ?? null;
 }
 
+/** Zusätzliche Werkzeuge eines Ausführungswegs (A7: validate_workflow) und ihre Zeilen im Rahmen-Systemprompt. */
+export interface PiExtraTools {
+  tools: ToolDefinition[];
+  promptLines: string[];
+}
+
 export interface PiAdapterOptions {
   /** Arbeitsimage, exakt gepinnt. */
   image: string;
+  /** Erzeugt je Trial zusätzliche Werkzeuge, sobald der Arbeitscontainer steht. */
+  extraTools?: (ctx: TrialContext, executor: WorkspaceExecutor) => PiExtraTools;
   /** Session-Retries von Pi (Standard 1; jeder Versuch ist ein eigener Proxy-Request). */
   retry?: { maxRetries: number; baseDelayMs: number };
 }
@@ -94,13 +105,15 @@ export class PiAdapter implements TaskAdapter {
           await copyFile(join(ctx.suiteDir, ref.path), to);
         }
         sandbox = await TrialSandbox.create({ trialId: ctx.trialId, trialDir: ctx.workDir, proxyPort: Number(new URL(ctx.proxyBaseUrl).port), image: this.opts.image });
+        const extra = this.opts.extraTools?.(ctx, sandbox.executor);
         pi = await createPiTrialSession({
           proxyBaseUrl: ctx.proxyBaseUrl,
           token: ctx.token,
           trialMaxOutputTokens: ctx.task.limits.max_output_tokens,
           executor: sandbox.executor,
-          systemPrompt: piSystemPrompt(ctx.task.tools),
+          systemPrompt: piSystemPrompt(ctx.task.tools, extra?.promptLines),
           ...(ctx.task.tools ? { tools: ctx.task.tools } : {}),
+          ...(extra ? { extraTools: extra.tools } : {}),
           model: { maxTokens: ctx.maxOutputTokensPerRequest, reasoning: ctx.thinking.mode !== "off" },
           thinkingLevel: piThinkingLevel(ctx.thinking),
           retry: this.opts.retry ?? { maxRetries: 1, baseDelayMs: 2_000 },

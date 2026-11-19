@@ -1,0 +1,8 @@
+{
+  "name": "T01 Platzhalter kaputt",
+  "nodes": [
+    { "name": "Start", "type": "n8n-nodes-base.webhook", "typeVersion": 2, "position": [0, 0], "parameters": { "path": "x", "responseMode": "onReceived" } },
+    { "name": "Fremd", "type": "n8n-nodes-base.gibtEsNicht", "typeVersion": 1, "position": [200, 0], "parameters": {} }
+  ],
+  "connections": "keine"
+}
