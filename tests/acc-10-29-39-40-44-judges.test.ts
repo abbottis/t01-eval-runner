@@ -75,6 +75,17 @@ describe("Abnahmetest 29: zwei Judges exakt 1:1", () => {
     expect(s.review_reasons).toEqual(["Judges entscheiden Bestehen unterschiedlich", "kritischer Fehler gemeldet: wrong_central_basis"]);
   });
 
+  it("Code-Flags in Judge-Stimmen zählen nicht, nur als Diagnose (Kalibrierbefund C.4)", () => {
+    // Der Grader prüft invented_quote (hier nicht ausgelöst); Judge a meldet es trotzdem, Judge b ein echtes Judge-Flag
+    const g = grade([2, 2, 2], [{ id: "invented_quote", triggered: false, evidence: "kein Zitat", source: "deterministic" }]);
+    const s = aggregate({ criteria: SPECS, grades: [g], votes: [vote("a", [2, 2, 2, 2, 2, 2, 2], [{ id: "invented_quote", evidence: "„x“" }]), vote("b", [2, 2, 2, 2, 2, 2, 2])], scoring: SCORING });
+    expect(s).toMatchObject({ total: 20, pass: true, review_status: "automatic", critical: [] });
+    expect(s.ignored_judge_flags).toEqual([{ id: "invented_quote", judge_id: "a" }]);
+    const t = aggregate({ criteria: SPECS, grades: [g], votes: [vote("a", [2, 2, 2, 2, 2, 2, 2], [{ id: "wrong_central_basis", evidence: "S. 49" }]), vote("b", [2, 2, 2, 2, 2, 2, 2])], scoring: SCORING });
+    expect(t.review_reasons).toEqual(["kritischer Fehler gemeldet: wrong_central_basis"]);
+    expect(t.ignored_judge_flags).toEqual([]);
+  });
+
   it("Mittelwert unter der Grenze bei einigen Judges ohne Befund: automatisch durchgefallen", () => {
     const s = aggregate({ criteria: SPECS, grades: [grade()], votes: [vote("a", [2, 0, 2, 0, 2, 2, 0]), vote("b", [2, 0, 2, 1, 2, 2, 0])], scoring: SCORING });
     expect(s).toMatchObject({ total: 14.5, pass: false, review_status: "automatic" });
