@@ -52,6 +52,8 @@ export interface JudgedScore {
   /** Grenzfall für die Prüfliste: Endwert oder ein Einzelwert in [Grenze − 2, Grenze + 1] (bei 16: 14–17, Konzept 6.2) */
   borderline: boolean;
   critical: Array<{ id: string; source: CriticalFlag["source"]; judge_id?: string; evidence: string }>;
+  /** Von Judges ausgelöste Flags, die ein deterministischer Grader prüft. Sie zählen nicht, nur Diagnose (Kalibrierbefund C.4, Entscheidung 2026-11-21). */
+  ignored_judge_flags: Array<{ id: string; judge_id: string }>;
   detail: string;
 }
 
@@ -101,8 +103,14 @@ export function aggregate(input: AggregateInput): JudgedScore {
 
   const critical: JudgedScore["critical"] = flags.filter((f) => f.triggered).map((f) => ({ id: f.id, source: f.source, evidence: f.evidence }));
   const valid = input.votes.filter((v) => v.status === "valid");
+  // Von Judges zählen nur Judge-Flags: Meldet ein deterministischer Grader ein Flag (ausgelöst oder nicht), entscheidet allein der Code
+  const codeFlags = new Set(flags.filter((f) => f.source === "deterministic").map((f) => f.id));
+  const ignoredJudgeFlags: JudgedScore["ignored_judge_flags"] = [];
   for (const v of valid) {
-    for (const f of v.vote!.critical_flags.filter((x) => x.triggered)) critical.push({ id: f.id, source: "judge", judge_id: v.judge_id, evidence: f.evidence });
+    for (const f of v.vote!.critical_flags.filter((x) => x.triggered)) {
+      if (codeFlags.has(f.id)) ignoredJudgeFlags.push({ id: f.id, judge_id: v.judge_id });
+      else critical.push({ id: f.id, source: "judge", judge_id: v.judge_id, evidence: f.evidence });
+    }
   }
 
   // Semantische Kriterien: Stimmen eintragen, Mittelwert nur bei beiden Stimmen
@@ -150,6 +158,7 @@ export function aggregate(input: AggregateInput): JudgedScore {
   const base = {
     total, technical_points: technicalPoints, max_points: scoring.max_points, pass_threshold: scoring.pass_threshold,
     per_judge: perJudge, total_diff: totalDiff, criteria, open_criteria: open, criterion_conflicts: conflicts, borderline, critical,
+    ignored_judge_flags: ignoredJudgeFlags,
   };
 
   // Deterministisch nachgewiesener kritischer Fehler: nicht bestanden, Mittelwert höchstens diagnostisch
