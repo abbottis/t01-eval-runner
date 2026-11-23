@@ -20,6 +20,12 @@ export interface RunManifest {
   suite: { suite_id: string; suite_version: string; package_sha256: string; provenance: SuiteProvenance };
   profile_id: string;
   model: string;
+  /** Betriebsart (Konzept 7.1); fehlt in Läufen vor C.5 */
+  preset?: string;
+  /** Thinking-Vorgabe des Profils (Konzept 3.4); fehlt in Läufen vor C.5 */
+  thinking?: { mode: string; effort?: string };
+  /** Festes Judge-Paar des Laufs (Konzept 6.1, 11.2); null ohne Judges, fehlt in Läufen vor C.5 */
+  judges?: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string }> } | null;
   price: RoutePrice;
   fx: FxRate;
   generated_at: string;

@@ -1,0 +1,312 @@
+// Etappe C.5, Berichtsausgabe (Konzept 11.3, 11.4, 11.6):
+// 15 Pflichtdateien automatisch · 19 kein Kürzebonus bei Abbruch · 21 zwei Bereiche ohne Gesamtsieger ·
+// 23 Diagramme = Datensatz, fehlend ≠ 0 · 32 SVG/HTML ohne Skripte und Netzressourcen, Schrift eingebettet ·
+// 33 Referenzrenderer mit versionierter Schrift · 34 report.html ohne Netz (statisch; Browser, wo vorhanden) ·
+// 35 deterministisches Rendern · 16 Neuauswertung über `npm run report` ohne Inference.
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runReport } from "../src/cli/report-run.ts";
+import { buildCharts, renderPng, renderSvg } from "../src/reporting/charts.ts";
+import { checkEmbeddedFont, checkOffline } from "../src/reporting/checks.ts";
+import { type Publication, writeRunReport } from "../src/reporting/bundle.ts";
+import { buildDataset } from "../src/reporting/dataset.ts";
+import { loadFonts } from "../src/reporting/fonts.ts";
+import { buildFixtureRun, FIXTURE_TRIALS, type FixtureRun } from "./fakes/report-fixture.ts";
+
+let run: FixtureRun | null = null;
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  if (run) await run.h.cleanup();
+  run = null;
+});
+
+const RENDERER = { version: "0.0.0", commit: "f".repeat(40) };
+
+async function render(sub = "") {
+  run ??= await buildFixtureRun();
+  const outDir = sub ? join(run.dir, sub) : run.dir;
+  await mkdir(outDir, { recursive: true });
+  const out = await writeRunReport({ outDir, result: run.result, report: run.report, review: run.review, renderer: RENDERER });
+  const read = (p: string) => readFile(join(outDir, p), "utf8");
+  return { outDir, out, read, html: await read("report.html"), md: await read("report.md"), csv: await read("summary.csv") };
+}
+
+/** Einfacher CSV-Leser für summary.csv (Felder mit Komma/Semikolon in Anführungszeichen) */
+function parseCsv(text: string): Array<Record<string, string>> {
+  const lines = text.trim().split("\n");
+  const split = (l: string) => [...l.matchAll(/("([^"]|"")*"|[^,]*)(,|$)/g)].slice(0, -1).map((m) => m[1]!.replace(/^"|"$/g, "").replace(/""/g, '"'));
+  const head = split(lines[0]!);
+  return lines.slice(1).map((l) => Object.fromEntries(split(l).map((v, i) => [head[i]!, v])));
+}
+
+/** Abschnitt eines Berichtsbereichs im HTML */
+const section = (html: string, area: string) => html.slice(html.indexOf(`<section id="bereich-${area}"`), html.indexOf("</section>", html.indexOf(`<section id="bereich-${area}"`)));
+
+describe("Abnahmetest 15: Pflichtausgabe", () => {
+  it("schreibt JSON, CSV, Markdown, SVG, PNG, Spezifikationen, report.html und publication.json", async () => {
+    const { outDir, out } = await render();
+    const charts = (await readdir(join(outDir, "charts"))).sort();
+    const names = ["dauer-knowledge_work", "dauer-technical", "ergebnis-knowledge_work", "ergebnis-technical", "kosten-knowledge_work", "kosten-technical"];
+    expect(charts).toEqual(names.flatMap((n) => [`${n}.png`, `${n}.svg`]));
+    expect((await readdir(join(outDir, "chart-specs"))).sort()).toEqual(names.map((n) => `${n}.json`));
+    for (const f of ["report.json", "requests.csv", "summary.csv", "report.md", "report.html", "review.json", "review.md", "publication.json", "results.json"]) {
+      expect(existsSync(join(outDir, f)), f).toBe(true);
+    }
+    const pub = out.publication;
+    expect(pub.render_error).toBeNull();
+    for (const [k, v] of Object.entries(pub.render_checks)) if (typeof v === "object") expect(v, k).toEqual({ ok: true, problems: [] });
+    expect(pub.render_checks.pdf).toBe("not_requested");
+    // Prüfsummen aller Diagramm- und Tabellendateien (Konzept 11.6)
+    expect(pub.files.map((f) => f.path)).toEqual(expect.arrayContaining(["summary.csv", "report.html", "charts/kosten-technical.png", "chart-specs/dauer-technical.json"]));
+    expect(pub.results_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(pub).toMatchObject({
+      claim_level: "screen_single_profile",
+      preset: "screen",
+      coverage_complete: false,
+      allowed: { profile_comparison: false, overall_ranking: false },
+      validity: { quality: "partial", cost: "provisional", time: "measured" },
+      review_status: { open_cases: 1 },
+      judging: { weighting: "1:1", open_conflicts: [{ trial_id: expect.stringContaining("A2"), criteria: ["C9"] }] },
+    });
+    expect(pub.provenance.renderer).toEqual(RENDERER);
+  });
+});
+
+describe("Abnahmetest 19: kein Kürze- oder Effizienzbonus bei Abbruch", () => {
+  it("ein schneller, billiger Abbruch bleibt „abgebrochen“, nie Erfolg, mit eigenem Zeichen", async () => {
+    const { read, html, csv } = await render();
+    const row = parseCsv(csv).find((r) => r.task_id === "A3")!;
+    expect(row).toMatchObject({ status: "limit_stopped", aborted: "true", score: "", review_status: "" });
+    // Unbekanntes Reasoning bleibt leer, nicht 0
+    expect(row.reasoning_tokens).toBe("");
+    const dauer = JSON.parse(await read("chart-specs/dauer-knowledge_work.json"));
+    const a3 = dauer.data.values.find((v: { task: string }) => v.task.startsWith("A3"));
+    expect(a3).toMatchObject({ status: "limit_stopped", shape: "triangle-up" });
+    expect(a3.label).toContain("abgebrochen");
+    const kosten = JSON.parse(await read("chart-specs/kosten-knowledge_work.json"));
+    expect(kosten.data.values.find((v: { task: string }) => v.task.startsWith("A3")).label).toContain("abgebrochen");
+    // Bereichszahlen: Abbruch zählt nicht als bestanden
+    const ds = buildDataset(run!.result.trials, run!.report, run!.review, new Map());
+    expect(ds.areas.find((a) => a.area === "knowledge_work")).toMatchObject({ passed: 1, aborted: 1, pending_review: 1, not_run: 1 });
+    // Keine Effizienz- oder Rangaussage im Bericht
+    for (const word of [/schnellste/i, /effizienteste/i, /günstigste/i, /kürzeste/i, /Effizienzwert/i]) expect(html).not.toMatch(word);
+  });
+});
+
+describe("Abnahmetest 21: zwei Berichtsbereiche, kein Gesamtsieger", () => {
+  it("trennt Wissensarbeit und Technik und bildet keinen Gesamtwert", async () => {
+    const { html, md, out } = await render();
+    const kw = section(html, "knowledge_work");
+    const tech = section(html, "technical");
+    expect(kw).toContain("Wissens- und Geschäftsarbeit (A1, A2, A3, A4)");
+    expect(tech).toContain("Technik und Automation (A5, A6, A7)");
+    for (const t of FIXTURE_TRIALS) {
+      const own = t.area === "knowledge_work" ? kw : tech;
+      const other = t.area === "knowledge_work" ? tech : kw;
+      expect(own).toContain(`<th scope="row">${t.task_id} · ${t.title}</th>`);
+      expect(other).not.toContain(`${t.task_id} · ${t.title}`);
+    }
+    expect(md.indexOf("## Wissens- und Geschäftsarbeit")).toBeLessThan(md.indexOf("## Technik und Automation"));
+    for (const doc of [html, md]) {
+      expect(doc).not.toMatch(/Gesamtsieger|Rangliste|Gesamtnote|Gesamtranking|Platz \d|Testsieger/i);
+      expect(doc).toContain("keinen Gesamtwert über alle Aufgaben");
+    }
+    expect(out.publication.allowed.overall_ranking).toBe(false);
+  });
+});
+
+describe("Abnahmetest 23: Diagramme und Tabellen = Ergebnisdatensatz", () => {
+  it("Diagrammwerte, summary.csv und results.json stimmen überein; fehlende Werte sind Text, keine Marke", async () => {
+    const { read, csv, html, outDir } = await render();
+    const rows = parseCsv(csv);
+    const results = JSON.parse(await read("results.json"));
+    // summary.csv ↔ results.json
+    expect(rows.map((r) => [r.task_id, r.status])).toEqual(results.trials.map((t: { task_id: string; status: string }) => [t.task_id, t.status]));
+    for (const r of rows) {
+      const t = results.trials.find((x: { task_id: string }) => x.task_id === r.task_id);
+      expect(r.elapsed_seconds).toBe(t.elapsed_ms === null ? "" : String(Number((t.elapsed_ms / 1000).toFixed(1))));
+    }
+    // Kosten in summary.csv ↔ Kostenbuch (report.json)
+    const report = JSON.parse(await read("report.json"));
+    for (const r of rows.filter((x) => x.trial_id)) {
+      const t = report.trials.find((x: { trial_id: string }) => x.trial_id === r.trial_id);
+      expect(r.cost_usd).toBe(t.cost_usd === null ? "" : String(t.cost_usd));
+    }
+    for (const area of ["knowledge_work", "technical"]) {
+      const own = rows.filter((r) => r.area === area);
+      const dauer = JSON.parse(await read(`chart-specs/dauer-${area}.json`)).data.values;
+      const kosten = JSON.parse(await read(`chart-specs/kosten-${area}.json`)).data.values;
+      const ergebnis = JSON.parse(await read(`chart-specs/ergebnis-${area}.json`)).data.values;
+      expect(dauer.map((v: { value: number | null }) => v.value)).toEqual(own.map((r) => (r.elapsed_seconds === "" ? null : Number((Number(r.elapsed_seconds) / 60).toFixed(2)))));
+      expect(kosten.map((v: { value: number | null }) => v.value)).toEqual(own.map((r) => (r.cost_eur === "" ? null : Number(r.cost_eur))));
+      expect(ergebnis.map((v: { status: string }) => v.status)).toEqual(own.map((r) => r.status));
+      // Zeilenreihenfolge fest wie im Datensatz, auch wenn Werte fehlen
+      for (const n of ["dauer", "kosten", "ergebnis"]) {
+        const spec = JSON.parse(await read(`chart-specs/${n}-${area}.json`));
+        expect(spec.encoding.y.scale.domain, n).toEqual(own.map((r) => `${r.task_id} · ${r.title}`));
+      }
+      // Im SVG genau eine Marke je vorhandenem Wert; fehlende Werte nur als Text
+      for (const [name, values, cls] of [[`dauer-${area}`, dauer, "mark-symbol"], [`kosten-${area}`, kosten, "mark-rect"]] as const) {
+        const svg = await readFile(join(outDir, "charts", `${name}.svg`), "utf8");
+        const group = svg.match(new RegExp(`<g class="${cls} role-mark werte_marks"[^>]*>(.*?)</g>`))?.[1] ?? "";
+        expect((group.match(/<path/g) ?? []).length, name).toBe(values.filter((v: { value: number | null }) => v.value !== null).length);
+        for (const v of values.filter((x: { value: number | null }) => x.value === null)) expect(svg).toContain(v.label.replace(/&/g, "&amp;"));
+      }
+    }
+    // Offene Kosten (A2) und nicht ausgeführte Aufgabe (A4) nie als 0
+    expect(rows.find((r) => r.task_id === "A2")!.cost_eur).toBe("");
+    expect(rows.find((r) => r.task_id === "A4")!.cost_eur).toBe("");
+    const kw = section(html, "knowledge_work");
+    expect(kw).toContain("Kosten unbekannt (Abrechnung offen)");
+    expect(kw).toContain("nicht ausgeführt – Kosten unbekannt");
+    expect(kw).toMatch(/A4 · Notizen nach Schema<\/th>(<td>[^<]*<\/td>){8}<td>–<\/td>/);
+    // Judge-Einzelwerte und Mittelwert sichtbar (Konzept 6.2, 11.2)
+    expect(kw).toContain("<td>16/20</td><td>18</td><td>14</td><td>4</td>");
+    expect(kw).toContain('<th scope="col">Judge A (judge-a)</th><th scope="col">Judge B (judge-b)</th>');
+  });
+});
+
+describe("Abnahmetest 32: ohne Skripte und Netzressourcen, Schrift eingebettet", () => {
+  it("alle SVG und report.html bestehen die Prüfung; Markdown verweist nur auf vorhandene PNGs", async () => {
+    const { outDir, html, md } = await render();
+    for (const f of (await readdir(join(outDir, "charts"))).filter((n) => n.endsWith(".svg"))) {
+      const svg = await readFile(join(outDir, "charts", f), "utf8");
+      expect(checkOffline(svg, "svg"), f).toEqual({ ok: true, problems: [] });
+      expect(svg).toMatch(/^<svg[^>]* viewBox="0 0 \d+ \d+"/);
+      expect(svg).toMatch(/<title>[^<]+<\/title><desc>[^<]+<\/desc><rect width="\d+" height="\d+" fill="#ffffff"/);
+    }
+    expect(checkOffline(html, "html")).toEqual({ ok: true, problems: [] });
+    expect(checkEmbeddedFont(html, "IBM Plex Sans")).toEqual({ ok: true, problems: [] });
+    expect(html).not.toMatch(/<script|<img|<link/i);
+    const images = [...md.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map((m) => m[1]!);
+    expect(images).toHaveLength(6);
+    for (const p of images) {
+      expect(p).toMatch(/^charts\/[a-z_-]+\.png$/);
+      expect(existsSync(join(outDir, p))).toBe(true);
+    }
+  });
+
+  it("die Prüfung erkennt Skripte, foreignObject, Ereignisattribute und externe Verweise", () => {
+    const base = '<svg viewBox="0 0 1 1"><title>t</title><desc>d</desc>';
+    const bad = [
+      `${base}<script>alert(1)</script></svg>`,
+      `${base}<foreignObject></foreignObject></svg>`,
+      `${base}<rect onload="x()"/></svg>`,
+      `${base}<image href="https://example.com/a.png"/></svg>`,
+      `${base}<style>@import "x.css";</style></svg>`,
+      `${base}<rect style="fill:url(http://example.com/p)"/></svg>`,
+    ];
+    for (const b of bad) expect(checkOffline(b, "svg").ok, b).toBe(false);
+    expect(checkOffline('<html><head><link rel="stylesheet" href="a.css"></head></html>', "html").ok).toBe(false);
+    expect(checkOffline('<html><body><img src="charts/a.png"></body></html>', "html").ok).toBe(false);
+    expect(checkOffline(`${base}<rect fill="url(#g)"/></svg>`, "svg").ok).toBe(true);
+    expect(checkEmbeddedFont('<style>@font-face{font-family:"IBM Plex Sans";src:url(fonts/a.ttf)}</style>', "IBM Plex Sans").ok).toBe(false);
+  });
+});
+
+describe("Abnahmetest 33: Referenzrenderer mit versionierter Schrift", () => {
+  it("PNG in doppelter Größe; der Text kommt aus der Projektschrift", async () => {
+    run = await buildFixtureRun();
+    const fonts = await loadFonts();
+    const ds = buildDataset(run.result.trials, run.report, run.review, new Map());
+    const chart = buildCharts(ds, { eurPerUsd: 0.9 })[0]!;
+    const svg = await renderSvg(chart, fonts);
+    const png = renderPng(svg, fonts);
+    const [, w, h] = svg.match(/^<svg[^>]* width="(\d+)" height="(\d+)"/)!;
+    expect(png.readUInt32BE(16)).toBe(2 * Number(w));
+    expect(png.readUInt32BE(20)).toBe(2 * Number(h));
+    // Gegenprobe: ohne Schrift rendert resvg keinen Text, das Bild unterscheidet sich
+    const withoutFont = renderPng(svg, []);
+    expect(withoutFont.equals(png)).toBe(false);
+    expect(withoutFont.length).toBeLessThan(png.length);
+  });
+
+  it("verweigert eine ausgetauschte Schriftdatei", async () => {
+    const mod = await import("../src/reporting/fonts.ts");
+    const orig = mod.FONT_FILES[0]!.sha256;
+    (mod.FONT_FILES as unknown as Array<{ sha256: string }>)[0]!.sha256 = "0".repeat(64);
+    try {
+      await expect(loadFonts()).rejects.toThrow(/Prüfsumme/);
+    } finally {
+      (mod.FONT_FILES as unknown as Array<{ sha256: string }>)[0]!.sha256 = orig;
+    }
+  });
+});
+
+describe("Abnahmetest 34: report.html ohne Netz", () => {
+  it("enthält keine Netzanfrage und lädt im Browser vollständig, wo Chromium verfügbar ist", async () => {
+    const { outDir, html } = await render();
+    expect(checkOffline(html, "html").ok).toBe(true);
+    let playwrightAvailable = false;
+    try {
+      createRequire(import.meta.url).resolve("playwright");
+      playwrightAvailable = true;
+    } catch {
+      playwrightAvailable = false;
+    }
+    if (!playwrightAvailable) return; // CI ohne Browser: statische Prüfung oben; Browserprüfung in test:mac
+    const probe = resolve(import.meta.dirname, "fixtures/report-probe/report-offline-probe.mjs");
+    execFileSync(process.execPath, [probe, "--artifacts", outDir, "--out", outDir], { stdio: "pipe", timeout: 60_000 });
+    const res = JSON.parse(await readFile(join(outDir, "report-probe.json"), "utf8"));
+    expect(res.blocked).toEqual([]);
+    expect(res.errors).toEqual([]);
+    expect(res.requests.every((u: string) => u.startsWith("file:"))).toBe(true);
+    expect(res.faces.sort()).toEqual(["400:loaded", "600:loaded"]);
+    expect(res).toMatchObject({ svgs: 6, scripts: 0, overflow: false, sections: ["bereich-knowledge_work", "bereich-technical"] });
+  }, 90_000);
+});
+
+describe("Abnahmetest 35: deterministisches Rendern", () => {
+  it("zweimal dieselben Daten ergeben identische Spezifikationen, SVGs und Dokumente", async () => {
+    const a = await render("r1");
+    const b = await render("r2");
+    for (const dir of ["chart-specs", "charts"]) {
+      for (const f of await readdir(join(a.outDir, dir))) {
+        if (f.endsWith(".png")) continue; // PNG-Gleichheit ist nicht verlangt
+        expect(await readFile(join(b.outDir, dir, f), "utf8"), f).toBe(await readFile(join(a.outDir, dir, f), "utf8"));
+      }
+    }
+    expect(b.html).toBe(a.html);
+    expect(b.md).toBe(a.md);
+    expect(b.csv).toBe(a.csv);
+    // Zeitstempel stehen nicht in den Grafikdaten
+    for (const f of await readdir(join(a.outDir, "chart-specs"))) expect(await readFile(join(a.outDir, "chart-specs", f), "utf8")).not.toMatch(/20\d\d-\d\d-\d\dT/);
+  });
+});
+
+describe("Abnahmetest 16: Neuauswertung mit npm run report", () => {
+  it("baut alle Berichtsdateien aus Rohdaten neu, ohne Netz, mit menschlicher Prüfung", async () => {
+    const first = await render();
+    const fetchSpy = vi.fn(() => {
+      throw new Error("Netzaufruf in der Neuauswertung");
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const before = JSON.parse(await first.read("publication.json")) as Publication;
+    const out: string[] = [];
+    expect(await runReport(["--run", first.outDir], { renderer: RENDERER, log: (s) => out.push(s), err: (s) => out.push(s) })).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const after = JSON.parse(await first.read("publication.json")) as Publication;
+    expect(after.files).toEqual(before.files);
+    expect(JSON.parse(out.at(-1)!)).toMatchObject({ render_checks_failed: [], render_error: null });
+
+    // Menschliche Prüfung nachträglich: erscheint als „menschlich geprüft“, Judgewerte bleiben
+    await mkdir(join(first.outDir, "reviews"), { recursive: true });
+    const trial = run!.result.trials.find((t) => t.task_id === "A2")!.trial_id!;
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(join(first.outDir, "reviews", `${trial}.json`), JSON.stringify({ review_version: 1, trial_id: trial, reviewer: "Tobias", reviewed_at: "2026-11-23T12:00:00Z", criteria: [{ id: "C9", points: 2, reason: "Beleg vorhanden" }], critical_flags: [{ id: "invented_figure", confirmed: false, reason: "Quelle S. 3" }] }));
+    expect(await runReport(["--run", first.outDir], { renderer: RENDERER, log: () => {}, err: (s) => out.push(s) })).toBe(0);
+    const csv = parseCsv(await first.read("summary.csv")).find((r) => r.task_id === "A2")!;
+    expect(csv).toMatchObject({ review_status: "checked", judge_a: "18", judge_b: "14", score: "16" });
+    expect(await first.read("report.html")).toContain("menschlich geprüft");
+  });
+
+  it("alter Lauf ohne Bereich im Datensatz: braucht --suite, sonst klare Fehlermeldung", async () => {
+    run = await buildFixtureRun({ withAreaInRecords: false });
+    await expect(writeRunReport({ outDir: join(run.dir, "x"), result: run.result, report: run.report, review: run.review, renderer: RENDERER })).rejects.toThrow(/Bereich und Titel fehlen für A1/);
+    await rm(join(run.dir, "x"), { recursive: true, force: true });
+  });
+});
