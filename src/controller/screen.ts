@@ -11,8 +11,9 @@ import { piMaxTokensPerRequest } from "../pi/trial-session.ts";
 import type { ResolvedProfile } from "../profile/load.ts";
 import { DEFAULT_REASONING_SHARE } from "../proxy/params.ts";
 import { ModelProxy } from "../proxy/server.ts";
-import { buildReport, type RunManifest, writeReport } from "../reporting/report.ts";
-import { buildReviewList, renderReviewMarkdown } from "../reporting/review.ts";
+import { writeRunReport } from "../reporting/bundle.ts";
+import { buildReport, type RunManifest } from "../reporting/report.ts";
+import { buildReviewList } from "../reporting/review.ts";
 import type { ResolvedGraderImage } from "../sandbox/grader-images.ts";
 import { ProxyJudgePanel } from "./judge-panel.ts";
 import type { LoadedSuite } from "../suite/load.ts";
@@ -107,6 +108,9 @@ export interface Grader {
 
 export interface TrialRecord {
   task_id: string;
+  /** Titel und Berichtsbereich aus dem Manifest (Konzept 11.1), damit eine Neuauswertung ohne Suite auskommt; fehlt in Läufen vor C.5 */
+  title?: string;
+  area?: TaskEntry["area"];
   trial_id: string | null;
   status: TrialStatus;
   reason: string | null;
@@ -197,7 +201,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
   for (const t of tasks) if (!opts.adapters[t.runtime]) blockers.push(`${t.task_id}: kein Adapter für Ausführungsweg ${t.runtime}`);
 
   const records: TrialRecord[] = tasks.map((t) => ({
-    task_id: t.task_id, trial_id: null, status: "not_run", reason: null, started_at: null, finished_at: null, elapsed_ms: null, grade: null,
+    task_id: t.task_id, title: t.title, area: t.area, trial_id: null, status: "not_run", reason: null, started_at: null, finished_at: null, elapsed_ms: null, grade: null,
   }));
 
   const ledger = new Ledger(join(outDir, "ledger.sqlite"));
@@ -392,16 +396,19 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         },
         profile_id: profile.profile_id,
         model: profile.model.id,
+        preset: profile.experiment.preset,
+        thinking: { mode: profile.model.thinking, ...(profile.model.thinking_effort ? { effort: profile.model.thinking_effort } : {}) },
+        judges: pair && judgedTasks.length ? { pair_id: pair.pair_id, pair_version: pair.pair_version, judges: pair.judges.map((j) => ({ judge_id: j.judge_id, model: j.model })) } : null,
         price: opts.price!,
         fx: opts.fx!,
         generated_at: iso(now()),
       };
       const statuses = Object.fromEntries(records.filter((r) => r.trial_id).map((r) => [r.trial_id!, r.status]));
-      await writeReport(outDir, buildReport(ledger, experimentId, manifest, statuses));
+      const report = buildReport(ledger, experimentId, manifest, statuses);
       // Prüfliste (Konzept 6.2): abweichende Urteile, kritische Flags, Grenzfälle; ohne Modellaufruf
       const review = buildReviewList(records, { current: pair ? { pair_id: pair.pair_id, pair_version: pair.pair_version, prompt_sha256: pair.judges.map((j) => j.prompt.sha256) } : null });
-      await writeFile(join(outDir, "review.json"), `${JSON.stringify(review, null, 2)}\n`);
-      await writeFile(join(outDir, "review.md"), renderReviewMarkdown(review));
+      // Pflichtausgabe (Konzept 11.4, Abnahmetest 15): Tabellen, Diagramme, report.html, publication.json
+      await writeRunReport({ outDir, result, report, review, renderer: { version: opts.runner.version, commit: opts.runner.commit } });
     }
     return result;
   }

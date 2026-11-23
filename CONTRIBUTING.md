@@ -14,6 +14,7 @@
 | `npm test` | nur Tests (Vitest), ohne Container; so läuft auch die CI |
 | `npm run test:mac` | Integrationstests mit Containern (`tests/*.mac.test.ts`), z. B. Netz- und Dateisystem-Isolation; nicht in der CI |
 | `npm run contracts:export` | JSON-Schemata in `contracts/json/` neu erzeugen; danach committen |
+| `npm run report -- --run runs/<lauf> [--suite <pfad>]` | Berichtsdateien eines vorhandenen Laufs aus Rohdaten neu erzeugen, ohne Modell- und Netzaufruf; `--suite` nur für Läufe vor C.5 (Bereich und Titel) |
 
 ## Regeln
 

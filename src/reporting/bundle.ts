@@ -1,0 +1,223 @@
+import { createHash } from "node:crypto";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ScreenResult } from "../controller/screen.ts";
+import { buildCharts, type ChartDef, chartTexts, renderPng, renderSvg, specJson } from "./charts.ts";
+import { checkEmbeddedFont, checkOffline, markdownImages, type OfflineCheck } from "./checks.ts";
+import { buildDataset, renderSummaryCsv, type ResultDataset, type TaskInfo } from "./dataset.ts";
+import { type DocumentInput, renderFullMarkdown, renderHtml } from "./document.ts";
+import { missingGlyphs, parseGlyphWidths } from "./font-metrics.ts";
+import { FONT_FAMILY, FONT_FILES, loadFonts } from "./fonts.ts";
+import { type ReportData, renderRequestsCsv } from "./report.ts";
+import { type ReviewList, renderReviewMarkdown } from "./review.ts";
+
+/**
+ * Pflichtausgabe eines Laufs (Konzept 11.4, Abnahmetest 15): JSON, CSV, Markdown, SVG, PNG, Diagrammspezifikationen,
+ * eigenständiges `report.html` und `publication.json` mit Prüfsummen und Renderprüfungen (Konzept 11.6).
+ * Alles aus gespeicherten Rohdaten, ohne Modell- und Netzaufruf (Abnahmetest 9, 16, 40).
+ * Scheitert das Rendern der Grafiken, bleiben Daten und Tabellen gültig; der Fehler steht in `publication.json`.
+ */
+
+export const PUBLICATION_VERSION = 1;
+
+export interface RunReportInput {
+  outDir: string;
+  result: Pick<ScreenResult, "experiment_id" | "run_id" | "coverage" | "stop_reason" | "trials">;
+  report: ReportData;
+  review: ReviewList;
+  /** Bereich und Titel je Aufgabe für Läufe vor C.5 (aus dem Suite-Manifest) */
+  taskInfo?: Map<string, TaskInfo>;
+  /** Stand des Runners, der den Bericht erzeugt (bei Neuauswertung neuer als der Laufstand) */
+  renderer: { version: string; commit: string };
+}
+
+export interface RenderChecks {
+  svg_offline: OfflineCheck;
+  html_offline: OfflineCheck;
+  html_font_embedded: OfflineCheck;
+  markdown_images_present: OfflineCheck;
+  glyphs_in_font: OfflineCheck;
+  png_rendered: OfflineCheck;
+  /** Optionaler Export (Konzept 11.4); kein Pilotblocker */
+  pdf: "not_requested";
+}
+
+export interface Publication {
+  publication_version: typeof PUBLICATION_VERSION;
+  /** Aussageebene: Screen eines Profils; kein Profilvergleich (Konzept 11.6, Abnahmetest 30) */
+  claim_level: "screen_single_profile";
+  preset: string;
+  run_id: string;
+  experiment_id: string;
+  profile_id: string;
+  model: string;
+  coverage_complete: boolean;
+  allowed: { profile_comparison: false; overall_ranking: false };
+  validity: {
+    /** final: alle geplanten Aufgaben bewertet, nichts offen; provisional: Bestehensentscheidungen offen; partial: Aufgaben fehlen */
+    quality: "final" | "provisional" | "partial";
+    /** provisional, solange ein Request nicht abgerechnet ist */
+    cost: "final" | "provisional";
+    time: "measured";
+  };
+  review_status: { open_cases: number; must_review: string[]; human_checked: number };
+  warnings: string[];
+  provenance: {
+    suite: ReportData["manifest"]["suite"];
+    runner: { version: string; commit: string };
+    renderer: { version: string; commit: string };
+    grader_images: NonNullable<ReportData["manifest"]["grader_images"]> | null;
+    font: { family: string; files: Array<{ file: string; sha256: string }> };
+  };
+  judging: {
+    weighting: "1:1";
+    pair: ReportData["manifest"]["judges"] | null;
+    open_conflicts: Array<{ trial_id: string; criteria: string[] }>;
+  };
+  results_sha256: string | null;
+  files: Array<{ path: string; sha256: string; bytes: number }>;
+  render_checks: RenderChecks;
+  render_error: string | null;
+  generated_at: string;
+}
+
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+const ok = (problems: string[]): OfflineCheck => ({ ok: problems.length === 0, problems });
+
+export async function writeRunReport(input: RunReportInput): Promise<{ files: string[]; dataset: ResultDataset; publication: Publication }> {
+  const { outDir, result, report, review } = input;
+  const dataset = buildDataset(result.trials, report, review, input.taskInfo ?? new Map());
+  const written = new Map<string, string | Buffer>();
+  const put = (path: string, content: string | Buffer) => written.set(path, content);
+
+  put("report.json", `${JSON.stringify(report, null, 2)}\n`);
+  put("requests.csv", renderRequestsCsv(report));
+  put("review.json", `${JSON.stringify(review, null, 2)}\n`);
+  put("review.md", renderReviewMarkdown(review));
+  put("summary.csv", renderSummaryCsv(dataset));
+
+  let renderError: string | null = null;
+  const charts: Array<{ def: ChartDef; svg: string }> = [];
+  const svgProblems: string[] = [];
+  const glyphProblems: string[] = [];
+  const pngProblems: string[] = [];
+  let fonts: Awaited<ReturnType<typeof loadFonts>> = [];
+  try {
+    fonts = await loadFonts();
+    const regular = parseGlyphWidths(fonts.find((f) => f.weight === 400)!.data);
+    for (const def of buildCharts(dataset, { eurPerUsd: report.budget.eur_per_usd })) {
+      const svg = await renderSvg(def, fonts);
+      const check = checkOffline(svg, "svg");
+      svgProblems.push(...check.problems.map((p) => `${def.name}.svg: ${p}`));
+      const missing = missingGlyphs(regular, chartTexts(def).join(" "));
+      if (missing.length) glyphProblems.push(`${def.name}: ${missing.join(" ")}`);
+      const png = renderPng(svg, fonts);
+      if (png.length < 100 || png.readUInt32BE(0) !== 0x89504e47) pngProblems.push(`${def.name}.png: keine PNG-Datei`);
+      put(`chart-specs/${def.name}.json`, specJson(def));
+      put(`charts/${def.name}.svg`, svg);
+      put(`charts/${def.name}.png`, png);
+      charts.push({ def, svg });
+    }
+  } catch (e) {
+    renderError = (e as Error).message;
+    charts.length = 0;
+  }
+
+  const doc: DocumentInput = {
+    runId: result.run_id,
+    experimentId: result.experiment_id,
+    report,
+    dataset,
+    review,
+    coverage: result.coverage,
+    stopReason: result.stop_reason,
+    charts,
+  };
+  const md = renderFullMarkdown(doc);
+  put("report.md", md);
+  if (fonts.length) put("report.html", renderHtml(doc, fonts));
+
+  await mkdir(join(outDir, "charts"), { recursive: true });
+  await mkdir(join(outDir, "chart-specs"), { recursive: true });
+  for (const [path, content] of written) await writeFile(join(outDir, path), content);
+
+  const html = written.get("report.html");
+  const missingImages: string[] = [];
+  for (const img of markdownImages(md)) {
+    try {
+      await access(join(outDir, img));
+    } catch {
+      missingImages.push(img);
+    }
+  }
+  const renderChecks: RenderChecks = {
+    svg_offline: ok(svgProblems),
+    html_offline: html ? checkOffline(String(html), "html") : ok(["report.html fehlt"]),
+    html_font_embedded: html ? checkEmbeddedFont(String(html), FONT_FAMILY) : ok(["report.html fehlt"]),
+    markdown_images_present: ok(missingImages),
+    glyphs_in_font: ok(glyphProblems),
+    png_rendered: ok(renderError ? [`Rendern fehlgeschlagen: ${renderError}`, ...pngProblems] : pngProblems),
+    pdf: "not_requested",
+  };
+
+  let resultsSha: string | null = null;
+  try {
+    resultsSha = sha256(await readFile(join(outDir, "results.json")));
+  } catch {
+    resultsSha = null;
+  }
+  const m = report.manifest;
+  const rows = dataset.rows;
+  const pending = rows.filter((r) => r.status === "pending_review").length;
+  const completed = rows.filter((r) => ["passed", "failed", "pending_review"].includes(r.status)).length;
+  const openCost = rows.some((r) => r.open_requests > 0) || report.budget.total.open_usd > 0;
+  const warnings = [
+    "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
+    ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
+    ...(m.runner_commit.endsWith("+dirty") || m.runner_commit === "unbekannt" ? [`Runnerstand nicht eindeutig: ${m.runner_commit}`] : []),
+    ...(result.stop_reason ? [`Lauf gestoppt: ${result.stop_reason}`] : []),
+    ...(pending ? [`${pending} Bestehensentscheidung(en) offen`] : []),
+    ...(openCost ? ["Abrechnung teilweise offen, Kosten vorläufig"] : []),
+    ...(renderError ? [`Grafiken nicht erzeugt: ${renderError}`] : []),
+  ];
+  const files = [...written.entries()]
+    .map(([path, content]) => ({ path, sha256: sha256(content), bytes: Buffer.byteLength(content) }))
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+  const publication: Publication = {
+    publication_version: PUBLICATION_VERSION,
+    claim_level: "screen_single_profile",
+    preset: m.preset ?? "screen",
+    run_id: result.run_id,
+    experiment_id: result.experiment_id,
+    profile_id: m.profile_id,
+    model: m.model,
+    coverage_complete: completed === rows.length && rows.length > 0,
+    allowed: { profile_comparison: false, overall_ranking: false },
+    validity: {
+      quality: completed < rows.length ? "partial" : pending ? "provisional" : "final",
+      cost: openCost ? "provisional" : "final",
+      time: "measured",
+    },
+    review_status: { open_cases: pending, must_review: review.must_review, human_checked: review.items.filter((i) => i.review_status === "checked").length },
+    warnings,
+    provenance: {
+      suite: m.suite,
+      runner: { version: m.runner_version, commit: m.runner_commit },
+      renderer: input.renderer,
+      grader_images: m.grader_images ?? null,
+      font: { family: FONT_FAMILY, files: FONT_FILES.map((f) => ({ file: f.file, sha256: f.sha256 })) },
+    },
+    judging: {
+      weighting: "1:1",
+      pair: m.judges ?? null,
+      open_conflicts: rows.filter((r) => r.trial_id && r.criterion_conflicts.length).map((r) => ({ trial_id: r.trial_id!, criteria: r.criterion_conflicts })),
+    },
+    results_sha256: resultsSha,
+    files,
+    render_checks: renderChecks,
+    render_error: renderError,
+    generated_at: m.generated_at,
+  };
+  await writeFile(join(outDir, "publication.json"), `${JSON.stringify(publication, null, 2)}\n`);
+  return { files: [...files.map((f) => join(outDir, f.path)), join(outDir, "publication.json")], dataset, publication };
+}

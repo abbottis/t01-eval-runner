@@ -134,6 +134,22 @@ describe("Abnahmetest 1: ein Befehl startet alle sieben Aufgaben", () => {
     expect(fake.completionCount).toBe(0);
   });
 
+  it("Abnahmetest 15: derselbe Lauf schreibt automatisch die Pflichtausgabe, getrennt nach Bereichen", async () => {
+    expect(await runEval(argv(), deps())).toBe(0);
+    const outDir = JSON.parse(out.at(-1)!).out_dir as string;
+    for (const f of ["results.json", "report.json", "requests.csv", "summary.csv", "report.md", "report.html", "publication.json"]) {
+      await expect(readFile(join(outDir, f)), f).resolves.toBeTruthy();
+    }
+    const pub = JSON.parse(await readFile(join(outDir, "publication.json"), "utf8"));
+    expect(pub.render_error).toBeNull();
+    for (const [k, v] of Object.entries(pub.render_checks)) if (typeof v === "object") expect(v, k).toMatchObject({ ok: true });
+    const charts = pub.files.map((f: { path: string }) => f.path).filter((p: string) => p.startsWith("charts/"));
+    expect(charts).toHaveLength(12); // je Bereich Ergebnis, Dauer, Kosten als SVG und PNG
+    const csv = (await readFile(join(outDir, "summary.csv"), "utf8")).trim().split("\n");
+    expect(csv.slice(1).map((l) => l.split(",")[0])).toEqual(["knowledge_work", "knowledge_work", "knowledge_work", "knowledge_work", "technical", "technical", "technical"]);
+    expect(pub).toMatchObject({ coverage_complete: true, validity: { quality: "final", cost: "final" }, warnings: expect.arrayContaining(["unveröffentlichter Suitestand, nicht zur Veröffentlichung"]) });
+  });
+
   it("fehlt ein Adapter (hier pi_n8n), startet keine Aufgabe", async () => {
     const { pi_n8n: _ohne, ...rest } = adapters;
     const code = await runEval(argv(), deps({ adapters: rest }));

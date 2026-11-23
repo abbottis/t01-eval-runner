@@ -14,13 +14,17 @@
     "test:mac": "scripts/check-mac.sh && vitest run --config vitest.mac.config.ts --silent=false",
     "eval": "tsx src/cli/eval.ts",
     "calibrate": "tsx src/cli/calibrate.ts",
+    "report": "tsx src/cli/report.ts",
     "setup:grader-images": "tsx src/cli/setup-grader-images.ts",
     "contracts:export": "tsx src/cli/export-contracts.ts",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.3.0",
+    "@resvg/resvg-js": "2.6.2",
     "js-tiktoken": "1.0.21",
+    "vega": "6.4.0",
+    "vega-lite": "6.5.0",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
