@@ -6,8 +6,13 @@
  * Jede Änderung der Tabelle erhöht `version`; der Lauf schreibt Version und verwendete Werte ins Manifest.
  */
 export const JUDGE_TOKENIZER_FACTORS: { version: string; factors: Readonly<Record<string, number>> } = {
-  version: "0",
-  factors: {},
+  // Version 1 (Tobias 2026-11-25): 16 Läufe (3 C.6-Screens, 13 Kalibrier-/Vorprüfungsläufe), je 685 Judge-Requests,
+  // keine Unterschätzung. sol: max 0,959 → 1,25 (Untergrenze); flash: max 1,156 → 1,28.
+  version: "1",
+  factors: {
+    "openai/gpt-6.1-sol": 1.25,
+    "google/gemini-3.8-flash": 1.28,
+  },
 };
 
 export const MIN_TOKENIZER_FACTOR = 1.25;

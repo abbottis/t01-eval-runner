@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Ledger, type RequestRow } from "../src/accounting/ledger.ts";
 import { referenceInputTokens } from "../src/accounting/tokenizer.ts";
 import { analyzeFactors, collectObservations } from "../src/accounting/tokenizer-calibration.ts";
-import { judgeTokenizerFactor, recommendTokenizerFactor } from "../src/accounting/tokenizer-factors.ts";
+import { JUDGE_TOKENIZER_FACTORS, judgeTokenizerFactor, MIN_TOKENIZER_FACTOR, recommendTokenizerFactor } from "../src/accounting/tokenizer-factors.ts";
 import { parseRunArg, runTokenizerFactors } from "../src/cli/tokenizer-factors-run.ts";
 import { createHarness, type Harness, MSG } from "./fakes/harness.ts";
 
@@ -43,6 +43,14 @@ describe("Empfehlung und Judge-Tabelle", () => {
   it("Judge mit Tabelleneintrag bekommt ihn, sonst den Ausweichwert", () => {
     expect(judgeTokenizerFactor("j/x", 1.5, { "j/x": 1.8 })).toEqual({ model: "j/x", factor: 1.8, source: "table" });
     expect(judgeTokenizerFactor("j/y", 1.5, { "j/x": 1.8 })).toEqual({ model: "j/y", factor: 1.5, source: "fallback" });
+  });
+
+  it("Tabelle Version 1: Werte aus der Auswertung 2026-11-25, nie unter 1,25; unbekannte Judges (z. B. hydrogen) vorläufig", () => {
+    expect(JUDGE_TOKENIZER_FACTORS.version).toBe("1");
+    expect(JUDGE_TOKENIZER_FACTORS.factors).toEqual({ "openai/gpt-6.1-sol": 1.25, "google/gemini-3.8-flash": 1.28 });
+    for (const f of Object.values(JUDGE_TOKENIZER_FACTORS.factors)) expect(f).toBeGreaterThanOrEqual(MIN_TOKENIZER_FACTOR);
+    expect(judgeTokenizerFactor("google/gemini-3.8-flash", 1.5)).toMatchObject({ factor: 1.28, source: "table" });
+    expect(judgeTokenizerFactor("google/gemini-4-hydrogen", 1.5)).toMatchObject({ factor: 1.5, source: "fallback" });
   });
 });
 
