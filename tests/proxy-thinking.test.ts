@@ -1,6 +1,7 @@
 // Thinking-Vorgabe im Proxy (SPEC, offener Punkt 9): Profil vor Request, reasoning_effort → reasoning.effort.
 import { afterEach, describe, expect, it } from "vitest";
 import { createPiTrialSession } from "../src/pi/trial-session.ts";
+import type { ReasoningRoute } from "../src/provider/openrouter-models.ts";
 import type { ThinkingPolicy } from "../src/proxy/params.ts";
 import { FakeExecutor } from "./fakes/fake-executor.ts";
 import { createHarness, type Harness, MSG } from "./fakes/harness.ts";
@@ -93,5 +94,42 @@ describe("Reasoning-Deckel", () => {
     expect((await capped({ mode: "off" }, 0.5, { max_tokens: 4000 })).upstream).not.toHaveProperty("reasoning");
     await h.cleanup();
     expect((await capped(undefined, undefined, { max_tokens: 4000 })).upstream).not.toHaveProperty("reasoning");
+  });
+});
+
+// Befund C.6 (2026-11-25): Routen ohne Token-Budget bekommen eine Stufe statt eines Budgets
+describe("Reasoning-Deckel je Route", () => {
+  async function routed(route: ReasoningRoute | undefined, thinking: ThinkingPolicy | undefined, share: number | undefined, extra: Record<string, unknown> = {}) {
+    h = await createHarness(thinking ? { thinking } : {});
+    const token = h.addTrial({ ...(share !== undefined ? { reasoningShare: share } : {}), ...(route ? { reasoningRoute: route } : {}) });
+    h.fake.enqueue(ok);
+    await h.chat(token, { ...MSG, max_tokens: 4000, ...extra });
+    return { upstream: h.fake.requests[0]!.body, row: h.ledger.listRequests(h.experimentId)[0]! };
+  }
+
+  it("Effort-Route: Anteil 0,5 wird zu medium, kein Budget; ein Client-Effort wird ersetzt", async () => {
+    const { upstream, row } = await routed({ control: "effort", supported_efforts: ["high", "medium", "low"] }, undefined, 0.5, { reasoning_effort: "high" });
+    expect(upstream.reasoning).toEqual({ effort: "medium" });
+    expect(row.dropped_params).toContain("reasoning.effort=medium (Stufe statt Deckel, Route ohne Token-Budget)");
+  });
+
+  it("Effort-Route: Profil-Stufe hat Vorrang vor der abgeleiteten Stufe", async () => {
+    const { upstream } = await routed({ control: "effort", supported_efforts: null }, { mode: "standard", effort: "low" }, 0.5);
+    expect(upstream.reasoning).toEqual({ effort: "low" });
+  });
+
+  it("Budget-Route und unbekannte Route: Deckel wie bisher als reasoning.max_tokens", async () => {
+    expect((await routed({ control: "budget", supported_efforts: null }, undefined, 0.5)).upstream.reasoning).toEqual({ max_tokens: 2000 });
+    await h.cleanup();
+    expect((await routed({ control: "unknown", supported_efforts: null }, undefined, 0.5)).upstream.reasoning).toEqual({ max_tokens: 2000 });
+    await h.cleanup();
+    // Judges geben keine Route mit: unverändert
+    expect((await routed(undefined, undefined, 0.5)).upstream.reasoning).toEqual({ max_tokens: 2000 });
+  });
+
+  it("Effort-Route bei thinking off oder ohne Anteil: nichts gesetzt", async () => {
+    expect((await routed({ control: "effort", supported_efforts: null }, { mode: "off" }, 0.5)).upstream).not.toHaveProperty("reasoning");
+    await h.cleanup();
+    expect((await routed({ control: "effort", supported_efforts: null }, undefined, undefined)).upstream).not.toHaveProperty("reasoning");
   });
 });

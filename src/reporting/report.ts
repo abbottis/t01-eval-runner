@@ -24,6 +24,8 @@ export interface RunManifest {
   preset?: string;
   /** Thinking-Vorgabe des Profils (Konzept 3.4); fehlt in Läufen vor C.5 */
   thinking?: { mode: string; effort?: string };
+  /** Wie verbindlich der Reasoning-Deckel auf der Kandidatenroute war (Befund C.6); fehlt in Läufen vor f0dac66+1 */
+  reasoning_cap?: { control: "budget" | "effort" | "unknown" | "off" };
   /** Festes Judge-Paar des Laufs (Konzept 6.1, 11.2); null ohne Judges, fehlt in Läufen vor C.5 */
   judges?: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string }> } | null;
   price: RoutePrice;

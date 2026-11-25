@@ -5,6 +5,7 @@ import type { RoutePrice } from "../../contracts/index.ts";
 import { DuplicateGenerationError, type Ledger, PROVIDER_ACCESS_STATUSES } from "../accounting/ledger.ts";
 import { estimateInputTokens } from "../accounting/tokenizer.ts";
 import { normalizeOpenRouterUsage, reservationNano, settledCost } from "../accounting/usage.ts";
+import type { ReasoningRoute } from "../provider/openrouter-models.ts";
 import { applyReasoningCap, applyThinking, filterChatBody, type ThinkingPolicy } from "./params.ts";
 
 /**
@@ -31,6 +32,8 @@ export interface ProxyOptions {
 
 export interface CredentialOptions {
   reasoningShare?: number;
+  /** Reasoning-Steuerung der Kandidatenroute; fehlt sie (Judges), bleibt es beim Budget-Deckel. */
+  reasoningRoute?: ReasoningRoute;
   price?: RoutePrice;
   thinking?: ThinkingPolicy;
   providerOrder?: string[];
@@ -128,7 +131,7 @@ export class ModelProxy {
       return sendError(res, STOP_STATUS, "output_limit", "Outputrahmen des Trials ist ausgeschöpft");
     }
     if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
-    applyReasoningCap(body, maxTokens, cred.reasoningShare, thinking, dropped);
+    applyReasoningCap(body, maxTokens, cred.reasoningShare, thinking, dropped, cred.reasoningRoute);
 
     const estInput = estimateInputTokens(body, this.opts.tokenizerFactor);
     const stageHeader = req.headers[STAGE_HEADER];

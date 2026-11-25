@@ -61,6 +61,8 @@ export interface ResultRow {
   cost_eur: number | null;
   cost_sources: string[];
   open_requests: number;
+  /** Requests, die ihr max_tokens erreicht haben und fast nur Reasoning enthielten (Inhalt fehlt oder ist abgeschnitten) */
+  reasoning_exhausted: number;
 }
 
 export interface AreaSummary {
@@ -136,6 +138,7 @@ export function buildDataset(records: TrialRecord[], report: ReportData | null, 
       cost_eur: costUsd === null || eurPerUsd === null ? null : round(costUsd * eurPerUsd, 6),
       cost_sources: cost?.cost_sources ?? [],
       open_requests: cost?.open_requests ?? 0,
+      reasoning_exhausted: cost?.reasoning_exhausted ?? 0,
     };
   });
 
@@ -189,6 +192,7 @@ const SUMMARY_COLUMNS: Array<[string, (r: ResultRow) => unknown]> = [
   ["cost_eur", (r) => r.cost_eur],
   ["cost_sources", (r) => r.cost_sources.join(" ")],
   ["open_requests", (r) => r.open_requests],
+  ["reasoning_exhausted", (r) => r.reasoning_exhausted],
   ["reason", (r) => r.reason],
 ];
 

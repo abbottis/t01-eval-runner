@@ -66,7 +66,7 @@ function tableHead(d: DocumentInput): string[] {
 export function tableRow(r: ResultRow): string[] {
   return [
     `${r.task_id} · ${r.title}${r.attempt > 1 ? ` (Versuch ${r.attempt})` : ""}`,
-    r.status_label + (r.reason && r.status !== "passed" ? ` (${r.reason})` : ""),
+    r.status_label + (r.reason && r.status !== "passed" ? ` (${r.reason})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : ""),
     r.review_status ? (REVIEW_LABELS[r.review_status] ?? r.review_status) + (r.human_score !== null ? `: ${dePoints(r.human_score)}, ${r.human_pass ? "bestanden" : "nicht bestanden"}` : "") : "–",
     scoreCell(r),
     judgeCell(r, 0),
@@ -77,6 +77,26 @@ export function tableRow(r: ResultRow): string[] {
     r.trial_id === null ? "–" : r.open_requests > 0 ? "offen" : eur(r.cost_eur),
     r.cost_sources.join(", ") || "–",
   ];
+}
+
+export function reasoningExhaustedNote(n: number): string {
+  return n === 1 ? "1 Antwort nur Reasoning, abgeschnitten" : `${n} Antworten nur Reasoning, abgeschnitten`;
+}
+
+/** Wie verbindlich der Reasoning-Deckel war (Befund C.6, 2026-11-25) */
+export function reasoningCapText(c: string | undefined): string {
+  switch (c) {
+    case "budget":
+      return "verbindlich als Token-Budget je Request (Anteil laut Suite)";
+    case "effort":
+      return "Route ohne Token-Budget: Effort-Stufe statt Deckel gesendet, nicht verbindlich";
+    case "unknown":
+      return "Route meldet keine Reasoning-Steuerung; Deckel als Budget gesendet, Wirkung nicht belegt";
+    case "off":
+      return "kein Deckel (Thinking off)";
+    default:
+      return "nicht im Laufdatensatz erfasst";
+  }
 }
 
 function areaSentence(a: AreaSummary): string {
@@ -116,6 +136,7 @@ function methodItems(d: DocumentInput): MethodItem[] {
     { label: "Suite", value: suite },
     { label: "Runner", value: `${m.runner_version} (${m.runner_commit})` },
     { label: "Profil", value: `${m.profile_id}, Modell ${m.model}, Zugang OpenRouter, Thinking ${thinking}` },
+    { label: "Reasoning-Deckel", value: reasoningCapText(m.reasoning_cap?.control) },
     { label: "Bewertung", value: `technische Kriterien deterministisch; semantische Kriterien: ${judges}. Der Mittelwert ist ein Rubrikwert, keine statistisch bestätigte Wahrheit.` },
     { label: "Trials", value: `geplant ${d.coverage.planned}, gestartet ${d.coverage.started}, abgeschlossen bewertet ${d.coverage.completed}, bestanden ${d.coverage.passed}, offene Bestehensurteile ${open}` },
     { label: "Abbruch", value: d.stopReason ?? "kein globaler Abbruch" },
