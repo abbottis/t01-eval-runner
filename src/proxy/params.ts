@@ -1,3 +1,5 @@
+import type { ReasoningRoute } from "../provider/openrouter-models.ts";
+
 /**
  * Parameterfilter für OpenRouter Chat Completions (Konzept 3.1: nur bekannte Felder gezielt behandeln).
  * Alles, was nicht ausdrücklich erlaubt ist, wird entfernt und im Kostenbuch vermerkt.
@@ -55,6 +57,28 @@ export interface ThinkingPolicy {
   effort?: string;
 }
 
+/**
+ * Anteil des Outputs, den OpenRouter einer Effort-Stufe zuordnet (Doku „Reasoning Tokens“): Grundlage, um einen
+ * Deckel auf Routen ohne Token-Budget in eine Stufe zu übersetzen. Reihenfolge: absteigend.
+ */
+export const EFFORT_SHARES: ReadonlyArray<readonly [string, number]> = [
+  ["xhigh", 0.95],
+  ["high", 0.8],
+  ["medium", 0.5],
+  ["low", 0.2],
+  ["minimal", 0.1],
+];
+
+/**
+ * Höchste Stufe, deren Anteil den Deckel nicht übersteigt (0,5 → medium), beschränkt auf die Stufen der Route.
+ * Bietet die Route keine solche Stufe an, die niedrigste angebotene (ohne `none`).
+ */
+export function effortForShare(share: number, supported: string[] | null): string {
+  const offered = EFFORT_SHARES.filter(([e]) => supported === null || supported.includes(e));
+  if (offered.length === 0) return "low";
+  return (offered.find(([, s]) => s <= share + 1e-9) ?? offered[offered.length - 1]!)[0];
+}
+
 /** Standardanteil für den Reasoning-Deckel, wenn das Manifest keinen nennt (Entscheidung Tobias, 2026-11-08). */
 export const DEFAULT_REASONING_SHARE = 0.5;
 
@@ -64,10 +88,25 @@ export const DEFAULT_REASONING_SHARE = 0.5;
  * 2026-11-08). OpenRouter nimmt entweder `effort` oder `max_tokens`; der Deckel hat Vorrang, ein Effort wird
  * entfernt und vermerkt. Bei `off` wird nichts gesetzt.
  */
-export function applyReasoningCap(body: Record<string, unknown>, maxTokens: number, share: number | undefined, policy: ThinkingPolicy, notes: string[]): void {
+export function applyReasoningCap(
+  body: Record<string, unknown>,
+  maxTokens: number,
+  share: number | undefined,
+  policy: ThinkingPolicy,
+  notes: string[],
+  route?: ReasoningRoute,
+): void {
   if (policy.mode === "off" || share === undefined) return;
+  const { effort, max_tokens: _budget, ...rest } = typeof body.reasoning === "object" && body.reasoning !== null ? (body.reasoning as Record<string, unknown>) : {};
+  if (route?.control === "effort") {
+    // Route ohne Token-Budget: ausdrücklich eine Stufe senden (Profil, sonst aus dem Anteil), statt ein Budget,
+    // das OpenRouter umdeuten oder ignorieren würde. Nicht verbindlich, daher im Bericht ausgewiesen.
+    const level = policy.effort ?? effortForShare(share, route.supported_efforts);
+    body.reasoning = { ...rest, effort: level };
+    notes.push(`reasoning.effort=${level} (Stufe statt Deckel, Route ohne Token-Budget)`);
+    return;
+  }
   const cap = Math.max(1, Math.floor(maxTokens * share));
-  const { effort, ...rest } = typeof body.reasoning === "object" && body.reasoning !== null ? (body.reasoning as Record<string, unknown>) : {};
   body.reasoning = { ...rest, max_tokens: cap };
   notes.push(effort !== undefined ? `reasoning.effort→reasoning.max_tokens=${cap} (Deckel)` : `reasoning.max_tokens=${cap} (Deckel)`);
 }

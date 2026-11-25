@@ -5,7 +5,7 @@ import type { ScreenResult } from "../controller/screen.ts";
 import { buildCharts, type ChartDef, chartTexts, renderPng, renderSvg, specJson } from "./charts.ts";
 import { checkEmbeddedFont, checkOffline, markdownImages, type OfflineCheck } from "./checks.ts";
 import { buildDataset, renderSummaryCsv, type ResultDataset, type TaskInfo } from "./dataset.ts";
-import { type DocumentInput, renderFullMarkdown, renderHtml } from "./document.ts";
+import { type DocumentInput, reasoningCapText, renderFullMarkdown, renderHtml } from "./document.ts";
 import { missingGlyphs, parseGlyphWidths } from "./font-metrics.ts";
 import { FONT_FAMILY, FONT_FILES, loadFonts } from "./fonts.ts";
 import { type ReportData, renderRequestsCsv } from "./report.ts";
@@ -171,6 +171,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const pending = rows.filter((r) => r.status === "pending_review").length;
   const completed = rows.filter((r) => ["passed", "failed", "pending_review"].includes(r.status)).length;
   const openCost = rows.some((r) => r.open_requests > 0) || report.budget.total.open_usd > 0;
+  const exhausted = rows.filter((r) => r.reasoning_exhausted > 0);
   const warnings = [
     "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
     ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
@@ -178,6 +179,8 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     ...(result.stop_reason ? [`Lauf gestoppt: ${result.stop_reason}`] : []),
     ...(pending ? [`${pending} Bestehensentscheidung(en) offen`] : []),
     ...(openCost ? ["Abrechnung teilweise offen, Kosten vorläufig"] : []),
+    ...(m.reasoning_cap && (m.reasoning_cap.control === "effort" || m.reasoning_cap.control === "unknown") ? [`Reasoning-Deckel nicht verbindlich: ${reasoningCapText(m.reasoning_cap.control)}`] : []),
+    ...(exhausted.length ? [`${exhausted.reduce((a, r) => a + r.reasoning_exhausted, 0)} Kandidatenantwort(en) bestanden nur aus Reasoning und wurden abgeschnitten (${[...new Set(exhausted.map((r) => r.task_id))].join(", ")})`] : []),
     ...(renderError ? [`Grafiken nicht erzeugt: ${renderError}`] : []),
   ];
   const files = [...written.entries()]

@@ -17,6 +17,7 @@ import { buildReviewList } from "../reporting/review.ts";
 import type { ResolvedGraderImage } from "../sandbox/grader-images.ts";
 import { ProxyJudgePanel } from "./judge-panel.ts";
 import type { LoadedSuite } from "../suite/load.ts";
+import type { ReasoningRoute } from "../provider/openrouter-models.ts";
 
 /**
  * Teststeuerung für einen Screen (Konzept 3.2, 7.4, 9): Vorprüfung, serielle Trials über
@@ -151,6 +152,8 @@ export interface ScreenOptions {
   planned: { judge_eur: number; setup_eur: number };
   /** Tarife der Judges je judge_id; Pflicht, sobald eine gewählte Aufgabe einen Judge-Grader hat. */
   judgePrices?: Record<string, RoutePrice>;
+  /** Reasoning-Steuerung der Kandidatenroute aus /models (Befund C.6); ohne Angabe `unknown`, Deckel als Budget. */
+  reasoningRoute?: ReasoningRoute;
   outRoot: string;
   /** Runnerstand; grader_images aus der Startprüfung (C.4/R2) */
   runner: { version: string; commit: string; grader_images?: ResolvedGraderImage[] };
@@ -303,7 +306,10 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       max_output_tokens: task.limits.max_output_tokens,
       deadline_ms: deadlineMs,
     });
-    const token = proxy.issueCredential(trialId, { reasoningShare: task.limits.max_reasoning_share ?? DEFAULT_REASONING_SHARE });
+    const token = proxy.issueCredential(trialId, {
+      reasoningShare: task.limits.max_reasoning_share ?? DEFAULT_REASONING_SHARE,
+      ...(opts.reasoningRoute ? { reasoningRoute: opts.reasoningRoute } : {}),
+    });
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(new Error("Trial-Deadline erreicht")), Math.max(0, deadlineMs - now()));
     const t0 = now();
@@ -410,6 +416,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         model: profile.model.id,
         preset: profile.experiment.preset,
         thinking: { mode: profile.model.thinking, ...(profile.model.thinking_effort ? { effort: profile.model.thinking_effort } : {}) },
+        reasoning_cap: { control: profile.model.thinking === "off" ? "off" : (opts.reasoningRoute?.control ?? "unknown") },
         judges: pair && judgedTasks.length ? { pair_id: pair.pair_id, pair_version: pair.pair_version, judges: pair.judges.map((j) => ({ judge_id: j.judge_id, model: j.model })) } : null,
         price: opts.price!,
         fx: opts.fx!,

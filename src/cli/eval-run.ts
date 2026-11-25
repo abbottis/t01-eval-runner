@@ -13,7 +13,7 @@ import { PI_IMAGES, PiAdapter } from "../pi/adapter.ts";
 import { loadProfile } from "../profile/load.ts";
 import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
 import { keyBlocker } from "../provider/openrouter-key.ts";
-import { fetchModelEntry, routePriceFromEntry, thinkingOffBlocker } from "../provider/openrouter-models.ts";
+import { fetchModelEntry, reasoningRoute, routePriceFromEntry, thinkingOffBlocker } from "../provider/openrouter-models.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
 import { readProviderKey } from "./read-provider-key.ts";
 import { runnerState } from "./runner-state.ts";
@@ -171,6 +171,7 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
     // Judgekosten plant runScreen selbst aus dem Manifest (Worst Case)
     planned: { judge_eur: 0, setup_eur: 0 },
     judgePrices,
+    reasoningRoute: reasoningRoute(entry),
     outRoot: resolve(values.out),
     runner: { ...(deps.runner ?? runnerState()), grader_images: Object.values(graderImages) },
     ...(values.task ? { taskIds: values.task } : {}),

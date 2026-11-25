@@ -11,7 +11,29 @@ export interface OpenRouterModelEntry {
   supported_parameters?: string[];
   pricing?: Record<string, string | number | undefined>;
   /** Reasoning-Eigenschaften der Route laut /models (Befund 2026-11-08: maschinenlesbar) */
-  reasoning?: { mandatory?: boolean; supported_efforts?: string[]; default_effort?: string; default_enabled?: boolean };
+  reasoning?: { mandatory?: boolean; supported_efforts?: string[] | null; default_effort?: string; default_enabled?: boolean; supports_max_tokens?: boolean };
+}
+
+/**
+ * Wie die Route Reasoning steuern lässt (Befund C.6, 2026-11-25; OpenRouter-Doku „Reasoning Tokens“):
+ * - `budget`: `/models` meldet `supports_max_tokens`; `reasoning.max_tokens` ist ein Token-Budget.
+ * - `effort`: nur Effort-Stufen; OpenRouter übersetzt ein Budget bestenfalls in eine Stufe, Sonnet 5.x ignoriert es.
+ *   Eine Stufe ist ein Hinweis an das Modell, keine harte Grenze.
+ * - `unknown`: `/models` sagt nichts dazu; der Deckel wird wie bisher als Budget gesendet, Wirkung nicht belegt.
+ */
+export interface ReasoningRoute {
+  control: "budget" | "effort" | "unknown";
+  /** Angebotene Stufen; null = alle Stufen des Gateways */
+  supported_efforts: string[] | null;
+}
+
+export function reasoningRoute(entry: OpenRouterModelEntry): ReasoningRoute {
+  const r = entry.reasoning;
+  if (!r) return { control: "unknown", supported_efforts: null };
+  const efforts = Array.isArray(r.supported_efforts) ? r.supported_efforts : null;
+  if (r.supports_max_tokens === true) return { control: "budget", supported_efforts: efforts };
+  if ("supported_efforts" in r) return { control: "effort", supported_efforts: efforts };
+  return { control: "unknown", supported_efforts: null };
 }
 
 export async function fetchModelEntry(baseUrl: string, modelId: string, fetchImpl: typeof fetch = fetch): Promise<OpenRouterModelEntry | null> {

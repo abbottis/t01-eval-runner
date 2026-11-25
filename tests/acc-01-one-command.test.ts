@@ -284,3 +284,28 @@ describe("Provider lehnt den Zugang ab (Befund qwen-Screen 2026-11-25)", () => {
     expect(allTasks()).toEqual(["A2", "A3", "A4", "A5", "A6", "A7"]);
   });
 });
+
+describe("Reasoning-Deckel je Route über eval (Befund C.6)", () => {
+  it("Route ohne Token-Budget laut /models: Kandidat bekommt eine Stufe, das Manifest hält es fest", async () => {
+    fake.models = [{ id: MODEL, context_length: 200_000, pricing: { prompt: "0.0000001", completion: "0.0000004" }, reasoning: { supported_efforts: ["high", "medium", "low"], default_effort: "high" } }];
+    const calling = new ProxyCallingAdapter();
+    fake.enqueue({ kind: "json", id: "g-eff", usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+    fake.generations.set("g-eff", { id: "g-eff" }); // Stichprobenabgleich sofort beantwortet, kein Warten
+    expect(await runEval(argv("--task", "A1"), deps({ adapters: { ...adapters, n8n: calling } }))).toBe(0);
+    const sent = fake.requests.find((r) => r.path.endsWith("/chat/completions"))!;
+    expect(sent.body.reasoning).toEqual({ effort: "medium" });
+    const outDir = JSON.parse(out.at(-1)!).out_dir as string;
+    const report = JSON.parse(await readFile(join(outDir, "report.json"), "utf8"));
+    expect(report.manifest.reasoning_cap).toEqual({ control: "effort" });
+  });
+
+  it("Route mit Token-Budget: Deckel wie bisher", async () => {
+    fake.models = [{ id: MODEL, context_length: 200_000, pricing: { prompt: "0.0000001", completion: "0.0000004" }, reasoning: { supports_max_tokens: true } }];
+    const calling = new ProxyCallingAdapter();
+    fake.enqueue({ kind: "json", id: "g-bud", usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+    fake.generations.set("g-bud", { id: "g-bud" });
+    expect(await runEval(argv("--task", "A1"), deps({ adapters: { ...adapters, n8n: calling } }))).toBe(0);
+    const sent = fake.requests.find((r) => r.path.endsWith("/chat/completions"))!;
+    expect(sent.body.reasoning).toEqual({ max_tokens: 50 });
+  });
+});

@@ -310,3 +310,32 @@ describe("Abnahmetest 16: Neuauswertung mit npm run report", () => {
     await rm(join(run.dir, "x"), { recursive: true, force: true });
   });
 });
+
+describe("Reasoning-Deckel im Bericht (Befund C.6)", () => {
+  it("nennt einen nicht verbindlichen Deckel und reine Reasoning-Antworten in Methodik, Tabelle, CSV und publication.json", async () => {
+    run = await buildFixtureRun();
+    run.report.manifest.reasoning_cap = { control: "effort" };
+    const a1 = run.report.trials.find((t) => t.task_id === "A1" && t.role === "candidate")!;
+    a1.reasoning_exhausted = 2;
+    const { html, md, csv, read } = await render();
+    expect(html).toContain("Reasoning-Deckel");
+    expect(html).toContain("Route ohne Token-Budget: Effort-Stufe statt Deckel gesendet, nicht verbindlich");
+    expect(md).toContain("2 Antworten nur Reasoning, abgeschnitten");
+    expect(parseCsv(csv).find((r) => r.task_id === "A1")!.reasoning_exhausted).toBe("2");
+    expect(parseCsv(csv).find((r) => r.task_id === "A5")!.reasoning_exhausted).toBe("0");
+    const pub = JSON.parse(await read("publication.json")) as Publication;
+    expect(pub.warnings).toEqual(expect.arrayContaining([
+      "Reasoning-Deckel nicht verbindlich: Route ohne Token-Budget: Effort-Stufe statt Deckel gesendet, nicht verbindlich",
+      "2 Kandidatenantwort(en) bestanden nur aus Reasoning und wurden abgeschnitten (A1)",
+    ]));
+  });
+
+  it("Budget-Route ohne reine Reasoning-Antworten: keine Warnung", async () => {
+    run = await buildFixtureRun();
+    run.report.manifest.reasoning_cap = { control: "budget" };
+    const { html, read } = await render();
+    expect(html).toContain("verbindlich als Token-Budget je Request");
+    const pub = JSON.parse(await read("publication.json")) as Publication;
+    expect(pub.warnings.join("\n")).not.toContain("Reasoning");
+  });
+});
