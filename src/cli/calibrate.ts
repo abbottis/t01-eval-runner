@@ -7,6 +7,7 @@ import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { GraderImageMissing, graderImageKinds, resolveGraderImages } from "../sandbox/grader-images.ts";
 import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
+import { keyBlocker } from "../provider/openrouter-key.ts";
 import { readProviderKey } from "./read-provider-key.ts";
 import { gitCommit, runnerState } from "./runner-state.ts";
 
@@ -74,6 +75,11 @@ async function main(): Promise<number> {
   if (!apiKey) {
     console.error(`Kein Schlüssel: Umgebungsvariable ${envName} fehlt und --key-file nicht angegeben`);
     return 2;
+  }
+  const keyProblem = await keyBlocker(baseUrl, apiKey, config.budget_eur / fx.eur_per_usd);
+  if (keyProblem) {
+    console.error(`nicht gestartet: ${keyProblem}`);
+    return 3;
   }
 
   const result = await runCalibration({

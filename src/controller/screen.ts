@@ -255,6 +255,9 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         }
         await runTrial(task, rec, proxy, proxyUrl, Math.min(t0 + task.limits.max_minutes * 60_000, experimentDeadline), thinking, judgePanel);
       }
+      // Stopp im letzten Trial: Grund trotzdem im Ergebnis nennen
+      const end = ledger.getExperiment(experimentId)!;
+      if (end.halted_kind === "provider") stopReason ??= `Experiment gestoppt: ${end.halted_reason}`;
     } finally {
       await proxy.close();
     }
@@ -339,8 +342,10 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     if (abort.signal.aborted && outcome.kind === "completed") {
       outcome = { kind: "limit_stopped", reason: "Bearbeitungszeit abgelaufen" };
     }
-    const halted = ledger.getExperiment(experimentId)!.halted_reason;
-    if (halted && outcome.kind === "completed") outcome = { kind: "limit_stopped", reason: `Experiment gestoppt: ${halted}` };
+    const exp = ledger.getExperiment(experimentId)!;
+    // Provider lehnt den Zugang ab: Der Arbeitsstand ist kein Modellergebnis, daher ohne Bewertung infra_error
+    if (exp.halted_kind === "provider") outcome = { kind: "infra_error", reason: `Experiment gestoppt: ${exp.halted_reason}` };
+    else if (exp.halted_reason && outcome.kind === "completed") outcome = { kind: "limit_stopped", reason: `Experiment gestoppt: ${exp.halted_reason}` };
 
     if (outcome.kind !== "completed") {
       rec.status = outcome.kind;
@@ -362,6 +367,13 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       // Fehler im Grader ist kein Modellversagen: technische Ergebnisse liegen vor, Urteil offen
       rec.status = "pending_review";
       rec.reason = `Grader-Fehler: ${(e as Error).message}`;
+    }
+    // Abgelehnter Zugang während der Bewertung (Judges): Urteil unvollständig, kein Modellergebnis
+    const afterGrade = ledger.getExperiment(experimentId)!;
+    if (afterGrade.halted_kind === "provider") {
+      rec.status = "infra_error";
+      rec.reason = `Experiment gestoppt: ${afterGrade.halted_reason}`;
+      rec.grade = null;
     }
   }
 

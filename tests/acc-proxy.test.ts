@@ -361,3 +361,61 @@ describe("Abnahmetest 14: kein Fallback-, Auflade- oder Budgeterhöhungsweg", ()
     expect(methods).not.toMatch(/increase|raise|topUp|top_up|refill|reset|setLimit|updateBudget/i);
   });
 });
+
+describe("Provider lehnt Zugang ab (401/402/403, Befund 2026-11-25)", () => {
+  beforeEach(async () => {
+    h = await createHarness();
+  });
+
+  it("stoppt das Experiment; folgende Requests erreichen den Provider nicht; Reservierung mit 0 abgeschlossen", async () => {
+    const token = h.addTrial({ trial_id: "t-401" });
+    h.fake.enqueue({ kind: "error", status: 401, body: { error: { message: "API key expired", code: 401 } } });
+    expect((await h.chat(token, { ...MSG, max_tokens: 100 })).status).toBe(401);
+    const second = await h.chat(token, { ...MSG, max_tokens: 100 });
+    expect((await second.json()).error.code).toBe("experiment_halted");
+    expect(h.fake.completionCount).toBe(1);
+    const [row] = h.ledger.listRequests(h.experimentId);
+    expect(row).toMatchObject({ status: "settled", cost_nano: 0, cost_source: "rejected", error: "HTTP 401: API key expired" });
+    expect(h.ledger.getExperiment(h.experimentId)).toMatchObject({ halted_kind: "provider", halted_reason: expect.stringContaining("HTTP 401") });
+  });
+
+  it("mit Generation-ID bleibt der Request offen; der Stopp gilt trotzdem", async () => {
+    const token = h.addTrial({ trial_id: "t-403" });
+    h.fake.enqueue({ kind: "error", status: 403, body: { id: "gen-403", error: { message: "Forbidden" } } });
+    await (await h.chat(token, { ...MSG, max_tokens: 100 })).text();
+    expect(h.ledger.listPending(h.experimentId)).toHaveLength(1);
+    expect(h.ledger.getExperiment(h.experimentId)!.halted_kind).toBe("provider");
+  });
+
+  it("Stopp aus dem Kostenbuch (Inputschätzung) trägt nicht die Art provider", async () => {
+    const token = h.addTrial({ trial_id: "t-mix" });
+    h.fake.enqueue({ kind: "json", id: "g-under", usage: usage(1_000_000, 1) });
+    await (await h.chat(token, { ...MSG, max_tokens: 100 })).text();
+    const before = h.ledger.getExperiment(h.experimentId)!;
+    expect(before.halted_reason).toContain("Inputschätzung unterschritten");
+    expect(before.halted_kind).toBeNull();
+  });
+});
+
+describe("Kostenbuch vor halted_kind", () => {
+  it("ein altes Kostenbuch ohne Spalte halted_kind bleibt lesbar", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "t01-ledger-alt-"));
+    try {
+      const path = join(dir, "ledger.sqlite");
+      const db = new DatabaseSync(path);
+      db.exec(`CREATE TABLE experiments (experiment_id TEXT PRIMARY KEY, candidate_limit_nano INTEGER NOT NULL, judge_limit_nano INTEGER NOT NULL,
+        setup_limit_nano INTEGER NOT NULL, total_limit_nano INTEGER NOT NULL, eur_per_usd REAL NOT NULL, fx_source TEXT NOT NULL, halted_reason TEXT);
+        INSERT INTO experiments VALUES ('alt', 1, 1, 1, 1, 0.9, 'test', NULL);`);
+      db.close();
+      const ledger = new Ledger(path);
+      expect(ledger.getExperiment("alt")).toMatchObject({ experiment_id: "alt", halted_kind: null });
+      ledger.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

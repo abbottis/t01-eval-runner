@@ -74,7 +74,8 @@ export function calculateCostUsd(usage: Pick<NormalizedUsage, "input_tokens" | "
   );
 }
 
-export type CostSource = "measured" | "calculated" | "pending";
+/** `rejected`: Provider hat den Request abgewiesen (401/402/403 ohne Generation-ID), nichts abgerechnet. */
+export type CostSource = "measured" | "calculated" | "pending" | "rejected";
 
 export function settledCost(usage: NormalizedUsage, price: RoutePrice): { nano: number; source: CostSource } {
   if (usage.cost_usd !== null) return { nano: usdToNano(usage.cost_usd), source: "measured" };

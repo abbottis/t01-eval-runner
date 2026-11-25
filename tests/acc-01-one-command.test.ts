@@ -4,8 +4,9 @@
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskEntry } from "../contracts/index.ts";
+import { Ledger } from "../src/accounting/ledger.ts";
 import { DEFAULT_PROFILES_DIR, type EvalDeps, resolveProfilePath, runEval } from "../src/cli/eval-run.ts";
 import type { AdapterOutcome, Runtime, TaskAdapter, TrialContext } from "../src/controller/screen.ts";
 import type { GraderRunner } from "../src/grading/suite-grader.ts";
@@ -180,5 +181,106 @@ describe("--profile: Name oder Pfad (Entscheidung F3)", () => {
     expect(DEFAULT_PROFILES_DIR).toBe(resolve(import.meta.dirname, "..", "..", "profiles"));
     expect(resolveProfilePath("../profiles/b4a.yaml")).toBe(resolve("../profiles/b4a.yaml"));
     expect(resolveProfilePath("b4a.yaml")).toBe(resolve("b4a.yaml"));
+  });
+});
+
+/** Adapter, der wie Pi einen Modellrequest über den Proxy stellt und danach normal endet. */
+class ProxyCallingAdapter implements TaskAdapter {
+  readonly tasks: string[] = [];
+  readonly statuses: number[] = [];
+  async run(ctx: TrialContext): Promise<AdapterOutcome> {
+    this.tasks.push(ctx.task.task_id);
+    const r = await fetch(`${ctx.proxyBaseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ctx.token}` },
+      body: JSON.stringify({ model: "egal", messages: [{ role: "user", content: "Hallo" }], max_tokens: 100 }),
+    });
+    this.statuses.push(r.status);
+    await r.text();
+    await writeFile(join(ctx.workDir, "ergebnis.txt"), "unvollständig\n");
+    return { kind: "completed" };
+  }
+}
+
+describe("Provider lehnt den Zugang ab (Befund qwen-Screen 2026-11-25)", () => {
+  it("Standard-Logger ohne Injektion: kein Stack-Overflow, Ausgabe über console.log und console.error", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { log: _l, err: _e, ...ohneLogger } = deps();
+      expect(await runEval(argv(), ohneLogger)).toBe(0);
+      expect(JSON.parse(String(logSpy.mock.calls.at(-1)![0])).started).toBe(true);
+      fake.key = { status: 401, body: { error: { message: "API key expired", code: 401 } } };
+      expect(await runEval(argv(), ohneLogger)).toBe(3);
+      expect(String(errSpy.mock.calls.at(-1)![0])).toContain("nicht gestartet: Provider lehnt den Schlüssel ab (HTTP 401)");
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it("Startprüfung: abgelaufener Schlüssel (GET /key → 401) startet keine Aufgabe und stellt keinen Modellrequest", async () => {
+    fake.key = { status: 401, body: { error: { message: "API key expired", code: 401 } } };
+    expect(await runEval(argv(), deps())).toBe(3);
+    expect(errs.join("\n")).toContain("nicht gestartet: Provider lehnt den Schlüssel ab (HTTP 401)");
+    expect(allTasks()).toEqual([]);
+    expect(fake.completionCount).toBe(0);
+    // Der Schlüssel wird an den Provider geschickt, aber nie ausgegeben
+    expect(fake.requests.find((r) => r.path.endsWith("/key"))!.headers.authorization).toBe("Bearer sk-test-not-real");
+    expect(errs.join("\n")).not.toContain("sk-test-not-real");
+  });
+
+  it("Startprüfung: Restlimit des Schlüssels unter dem Experimentbudget → kein Start, ohne Zahlen aus der Antwort", async () => {
+    // Budget max_total 9 EUR bei 0,9 EUR/USD = 10 USD
+    fake.key = { status: 200, body: { data: { limit: 20, limit_remaining: 9.99 } } };
+    expect(await runEval(argv(), deps())).toBe(3);
+    expect(errs.join("\n")).toContain("nicht gestartet: Restlimit des Schlüssels liegt unter dem Experimentbudget");
+    expect(errs.join("\n")).not.toContain("9.99");
+    expect(allTasks()).toEqual([]);
+    fake.key = { status: 200, body: { data: { limit: 20, limit_remaining: 10.01 } } };
+    expect(await runEval(argv(), deps())).toBe(0);
+  });
+
+  for (const status of [401, 402, 403]) {
+    it(`HTTP ${status} vom Provider im ersten Trial: infra_error ohne Bewertung, globaler Stopp, Reservierung mit 0 abgeschlossen`, async () => {
+      const calling = new ProxyCallingAdapter();
+      fake.enqueue({ kind: "error", status, body: { error: { message: status === 402 ? "Insufficient credits" : "API key expired", code: status } } });
+      expect(await runEval(argv(), deps({ adapters: { ...adapters, n8n: calling } }))).toBe(0);
+      expect(calling.statuses).toEqual([status]);
+      // Nach dem Stopp startet keine weitere Aufgabe und kein weiterer Request erreicht den Provider
+      expect(allTasks()).toEqual([]);
+      expect(fake.completionCount).toBe(1);
+
+      const summary = JSON.parse(out.at(-1)!);
+      expect(summary.stop_reason).toContain(`Provider lehnt Zugang ab (HTTP ${status}`);
+      const results = JSON.parse(await readFile(join(summary.out_dir, "results.json"), "utf8"));
+      const [first, ...rest] = results.trials as Array<{ task_id: string; status: string; reason: string | null; grade: unknown }>;
+      expect(first).toMatchObject({ task_id: "A1", status: "infra_error", grade: null });
+      expect(first!.reason).toContain(`HTTP ${status}`);
+      expect(rest.map((t) => t.status)).toEqual(Array(6).fill("not_run"));
+      for (const t of rest) expect(t.reason).toContain("Provider lehnt Zugang ab");
+      expect(results.coverage).toMatchObject({ started: 1, completed: 0, passed: 0 });
+
+      const ledger = new Ledger(join(summary.out_dir, "ledger.sqlite"));
+      try {
+        const reqs = ledger.listRequests(summary.experiment_id ?? results.experiment_id);
+        expect(reqs).toHaveLength(1);
+        expect(reqs[0]).toMatchObject({ status: "settled", cost_nano: 0, cost_source: "rejected", output_tokens: 0 });
+        expect(reqs[0]!.error).toContain(`HTTP ${status}`);
+        expect(ledger.listPending(results.experiment_id)).toEqual([]);
+        expect(ledger.getExperiment(results.experiment_id)!.halted_kind).toBe("provider");
+      } finally {
+        ledger.close();
+      }
+      const pub = JSON.parse(await readFile(join(summary.out_dir, "publication.json"), "utf8"));
+      expect(pub.render_error).toBeNull();
+    });
+  }
+
+  it("Provider-Fehler ohne Zugangsbezug (HTTP 500) stoppt das Experiment nicht", async () => {
+    const calling = new ProxyCallingAdapter();
+    fake.enqueue({ kind: "error", status: 500, body: { error: { message: "boom" } } });
+    expect(await runEval(argv(), deps({ adapters: { ...adapters, n8n: calling } }))).toBe(0);
+    expect(allTasks()).toEqual(["A2", "A3", "A4", "A5", "A6", "A7"]);
   });
 });
