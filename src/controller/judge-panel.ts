@@ -17,6 +17,8 @@ export interface ProxyJudgePanelOptions {
   runId: string;
   prices: Record<string, RoutePrice>;
   deadlineMs: number;
+  /** Tokenizer-Faktor je Judge-Modell; ohne Angabe gilt der Faktor des Proxys. */
+  tokenizerFactor?: (model: string) => number;
   fetchImpl?: typeof fetch;
 }
 
@@ -48,6 +50,7 @@ export class ProxyJudgePanel implements JudgePanel {
       thinking: { mode: judge.thinking, ...(judge.thinking_effort ? { effort: judge.thinking_effort } : {}) },
       reasoningShare: judge.limits.max_reasoning_share ?? DEFAULT_REASONING_SHARE,
       ...(judge.provider_order ? { providerOrder: judge.provider_order } : {}),
+      ...(this.o.tokenizerFactor ? { tokenizerFactor: this.o.tokenizerFactor(judge.model) } : {}),
     });
     const fetchImpl = this.o.fetchImpl ?? fetch;
     const url = `${this.o.proxyUrl}/chat/completions`;

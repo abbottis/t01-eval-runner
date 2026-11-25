@@ -62,6 +62,10 @@ export interface ReserveInput {
   now_ms: number;
   /** Vom Proxy entfernte Parameter, zur Nachvollziehbarkeit. */
   dropped_params?: string[];
+  /** Referenzzählung o200k_base inkl. Aufschlag, vor dem Faktor (Kalibrierung des Tokenizer-Faktors, Konzept 7.4). */
+  ref_input_tokens?: number;
+  /** Für diesen Request verwendeter Tokenizer-Faktor. */
+  tokenizer_factor?: number;
 }
 
 export interface RequestRow {
@@ -88,6 +92,10 @@ export interface RequestRow {
   reconcile_attempts: number;
   error: string | null;
   dropped_params: string | null;
+  /** Referenztokens vor dem Faktor; null in Kostenbüchern vor dieser Spalte (bis 55a5075). */
+  ref_input_tokens: number | null;
+  /** Verwendeter Tokenizer-Faktor; null in Kostenbüchern vor dieser Spalte. */
+  tokenizer_factor: number | null;
   started_ms: number;
   finished_ms: number | null;
 }
@@ -166,6 +174,8 @@ CREATE TABLE IF NOT EXISTS requests (
   raw_usage TEXT,
   error TEXT,
   dropped_params TEXT,
+  ref_input_tokens INTEGER,
+  tokenizer_factor REAL,
   started_ms INTEGER NOT NULL,
   finished_ms INTEGER
 );
@@ -187,6 +197,10 @@ export class Ledger {
     // Kostenbücher vor halted_kind (bis 27a8975) lesbar halten
     const cols = this.db.prepare("PRAGMA table_info(experiments)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "halted_kind")) this.db.exec("ALTER TABLE experiments ADD COLUMN halted_kind TEXT");
+    // Kostenbücher vor ref_input_tokens/tokenizer_factor (bis 55a5075)
+    const reqCols = new Set((this.db.prepare("PRAGMA table_info(requests)").all() as Array<{ name: string }>).map((c) => c.name));
+    if (!reqCols.has("ref_input_tokens")) this.db.exec("ALTER TABLE requests ADD COLUMN ref_input_tokens INTEGER");
+    if (!reqCols.has("tokenizer_factor")) this.db.exec("ALTER TABLE requests ADD COLUMN tokenizer_factor REAL");
   }
 
   close(): void {
@@ -303,8 +317,8 @@ export class Ledger {
       this.db
         .prepare(
           `INSERT INTO requests (request_id, experiment_id, run_id, trial_id, task_id, stage_id, role, model, status,
-             est_input_tokens, max_output_tokens, reserved_nano, dropped_params, started_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?)`,
+             est_input_tokens, max_output_tokens, reserved_nano, dropped_params, ref_input_tokens, tokenizer_factor, started_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           request_id,
@@ -319,6 +333,8 @@ export class Ledger {
           r.max_output_tokens,
           r.reserved_nano,
           r.dropped_params?.length ? JSON.stringify(r.dropped_params) : null,
+          r.ref_input_tokens ?? null,
+          r.tokenizer_factor ?? null,
           r.now_ms,
         );
       return { ok: true, request_id } as const;
@@ -438,6 +454,10 @@ export class Ledger {
       .prepare("SELECT request_id FROM requests WHERE generation_id = ? AND request_id <> ?")
       .get(generationId, requestId) as { request_id: string } | undefined;
     if (other) throw new DuplicateGenerationError(generationId);
+  }
+
+  listExperimentIds(): string[] {
+    return (this.db.prepare("SELECT experiment_id FROM experiments ORDER BY experiment_id").all() as Array<{ experiment_id: string }>).map((r) => r.experiment_id);
   }
 
   getRequest(id: string): RequestRow | undefined {

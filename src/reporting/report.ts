@@ -26,11 +26,20 @@ export interface RunManifest {
   thinking?: { mode: string; effort?: string };
   /** Wie verbindlich der Reasoning-Deckel auf der Kandidatenroute war (Befund C.6); fehlt in Läufen vor f0dac66+1 */
   reasoning_cap?: { control: "budget" | "effort" | "unknown" | "off" };
+  /** Tokenizer-Faktoren des Laufs (Konzept 7.4): Kandidat aus dem Profil, Judges aus der Runner-Tabelle; fehlt in Läufen bis 55a5075 */
+  tokenizer?: TokenizerManifest;
   /** Festes Judge-Paar des Laufs (Konzept 6.1, 11.2); null ohne Judges, fehlt in Läufen vor C.5 */
   judges?: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string }> } | null;
   price: RoutePrice;
   fx: FxRate;
   generated_at: string;
+}
+
+export interface TokenizerManifest {
+  candidate: { model: string; factor: number; provisional: boolean };
+  judges: Array<{ model: string; factor: number; source: "table" | "fallback" }>;
+  /** Version der Judge-Faktortabelle im Runner */
+  judge_table_version: string;
 }
 
 export interface RoleBudget {
@@ -189,6 +198,7 @@ const CSV_COLUMNS: (keyof RequestRow)[] = [
   "request_id", "experiment_id", "run_id", "trial_id", "task_id", "stage_id", "role", "model", "status",
   "est_input_tokens", "max_output_tokens", "reserved_nano", "generation_id", "input_tokens", "output_tokens",
   "reasoning_tokens", "cached_input_tokens", "cost_nano", "cost_source", "input_underestimated", "error", "started_ms", "finished_ms",
+  "ref_input_tokens", "tokenizer_factor",
 ];
 
 function csvCell(v: unknown): string {

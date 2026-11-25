@@ -389,6 +389,42 @@ describe("Screen mit Judge-Paar (simuliert)", () => {
     expect(res.plan.planned_judge_eur).toBeCloseTo(2 * 2 * 0.016 * 0.9, 9);
   });
 
+  it("Tokenizer-Faktor je Judge-Modell: Tabelle oder vorläufig 1,5, nicht der Kandidatenfaktor; Manifest hält ihn fest", async () => {
+    fake.enqueue(
+      { kind: "json", id: "g-cand", usage: usage(30, 10) },
+      { kind: "json", id: "g-ja", usage: usage(400, 200), content: judgeAnswer([2, 2, 2, 2, 2, 2, 0]) },
+      { kind: "json", id: "g-jb", usage: usage(400, 200), content: judgeAnswer([2, 2, 2, 2, 2, 0, 0]) },
+    );
+    const base = await options();
+    const res = await runScreen({
+      ...base,
+      profile: { ...base.profile, tokenizerFactor: 2.5, tokenizerFactorProvisional: false },
+      judgeTokenizerFactors: { version: "test-1", factors: { "familie-a/judge-a": 1.8 } },
+    });
+    expect(res.started).toBe(true);
+    const ledger = new Ledger(join(res.out_dir, "ledger.sqlite"));
+    try {
+      const rows = ledger.listRequests(res.experiment_id);
+      expect(rows.map((r) => [r.model, r.tokenizer_factor])).toEqual([
+        ["author/model-version", 2.5],
+        ["familie-a/judge-a", 1.8],
+        ["familie-b/judge-b", 1.5],
+      ]);
+      for (const r of rows) expect(r.est_input_tokens).toBe(Math.ceil(r.ref_input_tokens! * r.tokenizer_factor!));
+    } finally {
+      ledger.close();
+    }
+    const report = JSON.parse(await readFile(join(res.out_dir, "report.json"), "utf8"));
+    expect(report.manifest.tokenizer).toEqual({
+      candidate: { model: "author/model-version", factor: 2.5, provisional: false },
+      judges: [
+        { model: "familie-a/judge-a", factor: 1.8, source: "table" },
+        { model: "familie-b/judge-b", factor: 1.5, source: "fallback" },
+      ],
+      judge_table_version: "test-1",
+    });
+  });
+
   it("18 gegen 14: sichtbarer Mittelwert, pending_review, offene Quote (Abnahmetest 29, 39)", async () => {
     fake.enqueue(
       { kind: "json", id: "g-cand", usage: usage(30, 10) },

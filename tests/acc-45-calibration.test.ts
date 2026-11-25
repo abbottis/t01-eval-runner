@@ -256,6 +256,12 @@ describe("calibrate Ende-zu-Ende (simuliert)", () => {
     // Judge A mit Thinking: Deckel 50 % von 2000; Judge B thinking off: kein Deckel
     expect(rep.calls.find((c) => c.judge_id === "judge-a")).toMatchObject({ reasoning_cap: 1000, reasoning_within_cap: true });
     expect(rep.calls.find((c) => c.judge_id === "judge-b")).toMatchObject({ reasoning_cap: null, reasoning_within_cap: null });
+    // Ohne Tabelleneintrag: Faktor der Konfiguration, hier null → vorläufig 1,5
+    expect(rep.pair!.judges.map((j) => j.tokenizer_factor)).toEqual([
+      { model: "familie-a/judge-a", factor: 1.5, source: "fallback" },
+      { model: "familie-b/judge-b", factor: 1.5, source: "fallback" },
+    ]);
+    expect(rep.tokenizer_table_version).toBe("0");
     expect(rep.totals.cost_usd).toBeCloseTo(28 * (400e-6 + 200 * 4e-6));
     expect(rep.vote_checks.every((v) => v.validity === "valid" && v.evidence_found === 7)).toBe(true);
 
