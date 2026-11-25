@@ -17,6 +17,7 @@ import { loadSuite } from "../src/suite/load.ts";
 import { buildCalibrationSuite, DEFAULT_ITEMS, type FixtureItem, FULL, JUDGE_FIXTURE, LOW, type Pts, reference, SPECS, voteBody } from "./fakes/calibration-fixture.ts";
 import { FakeOpenRouter } from "./fakes/fake-openrouter.ts";
 import { LocalGraderRunner } from "./fakes/local-grader-runner.ts";
+import { JUDGE_TOKENIZER_FACTORS } from "../src/accounting/tokenizer-factors.ts";
 
 const FX = FxRate.parse({ eur_per_usd: 0.9, source: "test", retrieved_at: "2026-11-08T08:00:00Z" });
 const PRICE = RoutePrice.parse({ currency: "USD", unit: "per_million_tokens", input: 1, output: 4, source: "test-fixture", retrieved_at: "2026-11-08T08:00:00Z" });
@@ -261,7 +262,7 @@ describe("calibrate Ende-zu-Ende (simuliert)", () => {
       { model: "familie-a/judge-a", factor: 1.5, source: "fallback" },
       { model: "familie-b/judge-b", factor: 1.5, source: "fallback" },
     ]);
-    expect(rep.tokenizer_table_version).toBe("0");
+    expect(rep.tokenizer_table_version).toBe(JUDGE_TOKENIZER_FACTORS.version);
     expect(rep.totals.cost_usd).toBeCloseTo(28 * (400e-6 + 200 * 4e-6));
     expect(rep.vote_checks.every((v) => v.validity === "valid" && v.evidence_found === 7)).toBe(true);
 
