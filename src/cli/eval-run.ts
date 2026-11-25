@@ -12,6 +12,7 @@ import { PiN8nAdapter } from "../n8n/pi-n8n-adapter.ts";
 import { PI_IMAGES, PiAdapter } from "../pi/adapter.ts";
 import { loadProfile } from "../profile/load.ts";
 import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
+import { keyBlocker } from "../provider/openrouter-key.ts";
 import { fetchModelEntry, routePriceFromEntry, thinkingOffBlocker } from "../provider/openrouter-models.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
 import { readProviderKey } from "./read-provider-key.ts";
@@ -66,8 +67,8 @@ export interface EvalDeps {
 }
 
 export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<number> {
-  const log = deps.log ?? ((s: string) => log(s));
-  const err = deps.err ?? ((s: string) => err(s));
+  const log = deps.log ?? ((s: string) => console.log(s));
+  const err = deps.err ?? ((s: string) => console.error(s));
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -121,6 +122,12 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
   if (!apiKey) {
     err(`Kein Schlüssel: Umgebungsvariable ${envName} fehlt und --key-file nicht angegeben`);
     return 2;
+  }
+  // Schlüssel vor jedem Kandidatenrequest prüfen: abgelaufen, gesperrt oder Restlimit unter dem Budget → kein Start
+  const keyProblem = await keyBlocker(baseUrl, apiKey, profile.profile.budget.max_total / fx.eur_per_usd);
+  if (keyProblem) {
+    err(`nicht gestartet: ${keyProblem}`);
+    return 3;
   }
 
   // Grader-Images der gewählten Aufgaben vor jedem Kandidatenrequest auflösen (C.4/R2, Konzept 12.3)

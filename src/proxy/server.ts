@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { RoutePrice } from "../../contracts/index.ts";
-import { DuplicateGenerationError, type Ledger } from "../accounting/ledger.ts";
+import { DuplicateGenerationError, type Ledger, PROVIDER_ACCESS_STATUSES } from "../accounting/ledger.ts";
 import { estimateInputTokens } from "../accounting/tokenizer.ts";
 import { normalizeOpenRouterUsage, reservationNano, settledCost } from "../accounting/usage.ts";
 import { applyReasoningCap, applyThinking, filterChatBody, type ThinkingPolicy } from "./params.ts";
@@ -197,7 +197,15 @@ export class ModelProxy {
     } catch {
       /* Antwort ohne JSON: wie fehlende Usage behandeln */
     }
-    this.book(requestId, typeof json?.id === "string" ? json.id : null, json?.usage, upstream.ok ? null : `HTTP ${upstream.status}`, price);
+    const generationId = typeof json?.id === "string" ? json.id : null;
+    if (PROVIDER_ACCESS_STATUSES.includes(upstream.status)) {
+      // Schlüssel abgelaufen, Guthaben leer, Zugang gesperrt: kein Modellversagen, Lauf abbrechen
+      const raw = json?.error?.message ?? json?.error ?? text;
+      const message = (typeof raw === "string" ? raw : JSON.stringify(raw)).split(this.opts.upstream.apiKey).join("[schlüssel]").slice(0, 200);
+      this.opts.ledger.rejectByProvider(requestId, { status: upstream.status, message, generation_id: generationId, now_ms: this.now() });
+      return;
+    }
+    this.book(requestId, generationId, json?.usage, upstream.ok ? null : `HTTP ${upstream.status}`, price);
   }
 
   /**

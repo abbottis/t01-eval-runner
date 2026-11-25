@@ -47,6 +47,8 @@ export class FakeOpenRouter {
   readonly generations = new Map<string, unknown>();
   /** Einträge für GET /models (Modellkatalog); null = Endpoint nicht simuliert. */
   models: unknown[] | null = null;
+  /** Antwort für GET /key (Schlüsselprüfung beim Start); Standard: gültiger Schlüssel ohne eigenes Limit. */
+  key: { status: number; body: unknown } = { status: 200, body: { data: { label: "test", limit: null, limit_remaining: null } } };
   private server: Server | null = null;
   baseUrl = "";
 
@@ -85,6 +87,10 @@ export class FakeOpenRouter {
       const data = this.generations.get(id);
       if (!data) return void res.writeHead(404).end(JSON.stringify({ error: { message: "not found" } }));
       return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data }));
+    }
+
+    if (url.pathname.endsWith("/key") && req.method === "GET") {
+      return void res.writeHead(this.key.status, { "content-type": "application/json" }).end(JSON.stringify(this.key.body));
     }
 
     if (url.pathname.endsWith("/models") && this.models) {

@@ -101,7 +101,14 @@ export interface ExperimentRow {
   eur_per_usd: number;
   fx_source: string;
   halted_reason: string | null;
+  /** `provider`: Provider hat den Zugang abgelehnt (infra_error); null: Stopp aus Kostenbuch oder Limits. Fehlt in alten Kostenbüchern. */
+  halted_kind?: HaltKind | null;
 }
+
+export type HaltKind = "provider";
+
+/** HTTP-Status des Providers, die den Zugang selbst betreffen (Schlüssel, Guthaben, Sperre): Lauf abbrechen. */
+export const PROVIDER_ACCESS_STATUSES: readonly number[] = [401, 402, 403];
 
 export class DuplicateGenerationError extends Error {
   constructor(readonly generationId: string) {
@@ -119,7 +126,8 @@ CREATE TABLE IF NOT EXISTS experiments (
   total_limit_nano INTEGER NOT NULL,
   eur_per_usd REAL NOT NULL,
   fx_source TEXT NOT NULL,
-  halted_reason TEXT
+  halted_reason TEXT,
+  halted_kind TEXT
 );
 CREATE TABLE IF NOT EXISTS trials (
   trial_id TEXT PRIMARY KEY,
@@ -152,7 +160,7 @@ CREATE TABLE IF NOT EXISTS requests (
   reasoning_tokens INTEGER,
   cached_input_tokens INTEGER,
   cost_nano INTEGER,
-  cost_source TEXT NOT NULL DEFAULT 'pending' CHECK (cost_source IN ('measured','calculated','pending')),
+  cost_source TEXT NOT NULL DEFAULT 'pending' CHECK (cost_source IN ('measured','calculated','pending','rejected')),
   input_underestimated INTEGER NOT NULL DEFAULT 0,
   reconcile_attempts INTEGER NOT NULL DEFAULT 0,
   raw_usage TEXT,
@@ -176,6 +184,9 @@ export class Ledger {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA);
+    // Kostenbücher vor halted_kind (bis 27a8975) lesbar halten
+    const cols = this.db.prepare("PRAGMA table_info(experiments)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "halted_kind")) this.db.exec("ALTER TABLE experiments ADD COLUMN halted_kind TEXT");
   }
 
   close(): void {
@@ -381,6 +392,40 @@ export class Ledger {
            WHERE request_id = ? AND status = 'reserved'`,
         )
         .run(p.generation_id, p.error, p.now_ms, requestId);
+    });
+  }
+
+  /**
+   * Provider weist den Zugang ab (401/402/403): Das Experiment stoppt vor weiteren Calls, die laufende Arbeit
+   * gilt als infra_error. Ohne Generation-ID hat der Provider nichts erzeugt; die Reservierung wird mit 0
+   * abgeschlossen (Quelle `rejected`), statt als unbekannte Kosten offen zu bleiben. Mit Generation-ID bleibt
+   * der Request offen wie jeder andere ohne Usage.
+   */
+  rejectByProvider(requestId: string, p: { status: number; message: string; generation_id: string | null; now_ms: number }): void {
+    this.tx(() => {
+      const row = this.getRequest(requestId);
+      if (!row || row.status === "settled") return;
+      const error = `HTTP ${p.status}: ${p.message}`;
+      if (p.generation_id) {
+        this.assertGenerationFree(p.generation_id, requestId);
+        this.db
+          .prepare("UPDATE requests SET status = 'pending', generation_id = ?, error = ?, finished_ms = ? WHERE request_id = ? AND status = 'reserved'")
+          .run(p.generation_id, error, p.now_ms, requestId);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE requests SET status = 'settled', input_tokens = 0, output_tokens = 0, reasoning_tokens = 0, cached_input_tokens = 0,
+               cost_nano = 0, cost_source = 'rejected', error = ?, finished_ms = ?
+             WHERE request_id = ? AND status IN ('reserved','pending')`,
+          )
+          .run(error, p.now_ms, requestId);
+      }
+      this.db
+        .prepare(
+          `UPDATE experiments SET halted_kind = CASE WHEN halted_reason IS NULL THEN 'provider' ELSE halted_kind END,
+             halted_reason = COALESCE(halted_reason, ?) WHERE experiment_id = ?`,
+        )
+        .run(`Provider lehnt Zugang ab (${error}); Schlüssel und Guthaben prüfen`, row.experiment_id);
     });
   }
 
