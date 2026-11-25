@@ -15,6 +15,7 @@
     "eval": "tsx src/cli/eval.ts",
     "calibrate": "tsx src/cli/calibrate.ts",
     "report": "tsx src/cli/report.ts",
+    "tokenizer-factors": "tsx src/cli/tokenizer-factors.ts",
     "setup:grader-images": "tsx src/cli/setup-grader-images.ts",
     "contracts:export": "tsx src/cli/export-contracts.ts",
     "check": "npm run typecheck && npm test"

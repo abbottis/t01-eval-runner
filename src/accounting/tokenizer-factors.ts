@@ -1,0 +1,34 @@
+/**
+ * Tokenizer-Faktoren der Judge-Modelle (Konzept 7.4 Punkt 2): f = max(1,25; größtes beobachtetes
+ * Verhältnis nativ / Referenz × 1,1), ermittelt mit `npm run tokenizer-factors` aus echten Läufen.
+ * Kandidaten tragen ihren Faktor im Profil (`model.tokenizer_factor`). Ein Judge ohne Eintrag
+ * bekommt den Ausweichwert des Aufrufers (Screen: vorläufig 1,5; Kalibrierung: Konfiguration, sonst 1,5).
+ * Jede Änderung der Tabelle erhöht `version`; der Lauf schreibt Version und verwendete Werte ins Manifest.
+ */
+export const JUDGE_TOKENIZER_FACTORS: { version: string; factors: Readonly<Record<string, number>> } = {
+  version: "0",
+  factors: {},
+};
+
+export const MIN_TOKENIZER_FACTOR = 1.25;
+export const TOKENIZER_FACTOR_MARGIN = 1.1;
+
+export interface JudgeFactor {
+  model: string;
+  factor: number;
+  source: "table" | "fallback";
+}
+
+export function judgeTokenizerFactor(
+  model: string,
+  fallback: number,
+  table: Readonly<Record<string, number>> = JUDGE_TOKENIZER_FACTORS.factors,
+): JudgeFactor {
+  const f = table[model];
+  return f === undefined ? { model, factor: fallback, source: "fallback" } : { model, factor: f, source: "table" };
+}
+
+/** Empfehlung nach Konzept 7.4, auf zwei Nachkommastellen aufgerundet. */
+export function recommendTokenizerFactor(maxRatio: number): number {
+  return Math.max(MIN_TOKENIZER_FACTOR, Math.ceil(maxRatio * TOKENIZER_FACTOR_MARGIN * 100 - 1e-9) / 100);
+}

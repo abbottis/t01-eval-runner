@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { RoutePrice } from "../../contracts/index.ts";
 import { DuplicateGenerationError, type Ledger, PROVIDER_ACCESS_STATUSES } from "../accounting/ledger.ts";
-import { estimateInputTokens } from "../accounting/tokenizer.ts";
+import { referenceInputTokens } from "../accounting/tokenizer.ts";
 import { normalizeOpenRouterUsage, reservationNano, settledCost } from "../accounting/usage.ts";
 import type { ReasoningRoute } from "../provider/openrouter-models.ts";
 import { applyReasoningCap, applyThinking, filterChatBody, type ThinkingPolicy } from "./params.ts";
@@ -37,6 +37,8 @@ export interface CredentialOptions {
   price?: RoutePrice;
   thinking?: ThinkingPolicy;
   providerOrder?: string[];
+  /** Eigener Tokenizer-Faktor (Judge-Modell); sonst der des Proxys (Kandidatenprofil). */
+  tokenizerFactor?: number;
 }
 
 interface Credential extends CredentialOptions {
@@ -133,7 +135,9 @@ export class ModelProxy {
     if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
     applyReasoningCap(body, maxTokens, cred.reasoningShare, thinking, dropped, cred.reasoningRoute);
 
-    const estInput = estimateInputTokens(body, this.opts.tokenizerFactor);
+    const tokenizerFactor = cred.tokenizerFactor ?? this.opts.tokenizerFactor;
+    const refInput = referenceInputTokens(body);
+    const estInput = Math.ceil(refInput * tokenizerFactor);
     const stageHeader = req.headers[STAGE_HEADER];
     const reservation = this.opts.ledger.reserve({
       trial_id: trialId,
@@ -143,6 +147,8 @@ export class ModelProxy {
       reserved_nano: reservationNano(estInput, maxTokens, price),
       now_ms: this.now(),
       dropped_params: dropped,
+      ref_input_tokens: refInput,
+      tokenizer_factor: tokenizerFactor,
     });
     if (!reservation.ok) {
       const status = reservation.code.startsWith("budget") ? 402 : STOP_STATUS;

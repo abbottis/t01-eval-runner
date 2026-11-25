@@ -22,6 +22,7 @@ import { aggregate } from "../grading/aggregate.ts";
 import { buildJudgeMessages, type JudgeVoteResult, MAX_JUDGE_ATTEMPTS, runJudge } from "../grading/judge.ts";
 import { type GraderRunner, SuiteGrader } from "../grading/suite-grader.ts";
 import { PROVISIONAL_TOKENIZER_FACTOR } from "../profile/load.ts";
+import { JUDGE_TOKENIZER_FACTORS, type JudgeFactor, judgeTokenizerFactor } from "../accounting/tokenizer-factors.ts";
 import { DEFAULT_REASONING_SHARE } from "../proxy/params.ts";
 import { ModelProxy } from "../proxy/server.ts";
 import { isReasoningExhausted } from "../reporting/report.ts";
@@ -59,6 +60,8 @@ export interface CalibrateOptions {
   upstreamBaseUrl: string;
   /** Tarife je judge_id (bei fester Route der Endpunktpreis) */
   judgePrices: Record<string, RoutePrice>;
+  /** Tokenizer-Faktoren je Judge-Modell; Standard: Runner-Tabelle. */
+  judgeTokenizerFactors?: { version: string; factors: Readonly<Record<string, number>> };
   graderRunner: GraderRunner;
   outRoot: string;
   runner: { version: string; commit: string; grader_images?: ResolvedGraderImage[] };
@@ -113,7 +116,9 @@ export interface CalibrationReport {
   created_at: string;
   runner: { version: string; commit: string; grader_images?: ResolvedGraderImage[] };
   suite: { suite_id: string; suite_version: string; provenance: LoadedSuite["provenance"]; commit: string | null };
-  pair: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string; provider_order: string[] | null; prompt_sha256: string; price: RoutePrice | null }> } | null;
+  pair: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string; provider_order: string[] | null; prompt_sha256: string; price: RoutePrice | null; tokenizer_factor?: JudgeFactor }> } | null;
+  /** Version der Judge-Faktortabelle im Runner; fehlt in Berichten bis 55a5075 */
+  tokenizer_table_version?: string;
   fx: FxRate;
   budget_eur: number;
   repeats: number;
@@ -327,7 +332,12 @@ export async function runCalibration(opts: CalibrateOptions): Promise<CalibrateR
   }
   if (opts.mode === "vorpruefung") notes.push("Vorprüfung: eine Wiederholung; geprüft werden Format, Belege, Tokens und Kosten. Referenzvergleiche sind nur Hinweise.");
   if (opts.itemIds?.length) notes.push(`Auswahl per --items: ${opts.itemIds.join(", ")}`);
-  if (opts.config.tokenizer_factor === null) notes.push(`Tokenizerfaktor vorläufig ${PROVISIONAL_TOKENIZER_FACTOR}`);
+  // Judge-Faktor aus der Runner-Tabelle; ohne Eintrag der Wert der Konfiguration, sonst vorläufig 1,5
+  const fallbackFactor = opts.config.tokenizer_factor ?? PROVISIONAL_TOKENIZER_FACTOR;
+  const judgeTable = opts.judgeTokenizerFactors ?? JUDGE_TOKENIZER_FACTORS;
+  const judgeFactor = (model: string) => judgeTokenizerFactor(model, fallbackFactor, judgeTable.factors);
+  const fallbackJudges = pair ? pair.judges.filter((j) => judgeFactor(j.model).source === "fallback").map((j) => j.judge_id) : [];
+  if (fallbackJudges.length && opts.config.tokenizer_factor === null) notes.push(`Tokenizerfaktor vorläufig ${PROVISIONAL_TOKENIZER_FACTOR} (${fallbackJudges.join(", ")})`);
 
   const judgments: CalibrationJudgment[] = [];
   const voteChecks: VoteCheck[] = [];
@@ -354,12 +364,12 @@ export async function runCalibration(opts: CalibrateOptions): Promise<CalibrateR
         upstream: { baseUrl: opts.upstreamBaseUrl, apiKey: opts.apiKey, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) },
         // Jeder Judge-Zugang trägt seinen eigenen Tarif; dieser Wert ist nur der Rahmen des Proxys
         price: firstPrice,
-        tokenizerFactor: opts.config.tokenizer_factor ?? PROVISIONAL_TOKENIZER_FACTOR,
+        tokenizerFactor: fallbackFactor,
         now,
       });
       const proxyUrl = await proxy.listen();
       const deadlineMs = startMs + opts.config.max_minutes * 60_000;
-      const panel = new ProxyJudgePanel({ ledger, proxy, proxyUrl, experimentId, runId, prices: opts.judgePrices, deadlineMs, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) });
+      const panel = new ProxyJudgePanel({ ledger, proxy, proxyUrl, experimentId, runId, prices: opts.judgePrices, deadlineMs, tokenizerFactor: (m) => judgeFactor(m).factor, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) });
       const grader = new SuiteGrader({ runner: opts.graderRunner, scoring: manifest.scoring, judges: pair!, now });
       try {
         outer: for (const { item, task } of selected) {
@@ -485,9 +495,10 @@ export async function runCalibration(opts: CalibrateOptions): Promise<CalibrateR
         ? {
             pair_id: pair.pair_id,
             pair_version: pair.pair_version,
-            judges: pair.judges.map((j) => ({ judge_id: j.judge_id, model: j.model, provider_order: j.provider_order ?? null, prompt_sha256: j.prompt.sha256, price: opts.judgePrices[j.judge_id] ?? null })),
+            judges: pair.judges.map((j) => ({ judge_id: j.judge_id, model: j.model, provider_order: j.provider_order ?? null, prompt_sha256: j.prompt.sha256, price: opts.judgePrices[j.judge_id] ?? null, tokenizer_factor: judgeFactor(j.model) })),
           }
         : null,
+      tokenizer_table_version: judgeTable.version,
       fx: opts.fx,
       budget_eur: opts.config.budget_eur,
       repeats,

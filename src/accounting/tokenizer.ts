@@ -29,9 +29,13 @@ export const INPUT_OVERHEAD_PER_TOOL = 50;
  * Schätzung, keine garantierte Obergrenze; liegt der native Wert darüber, stoppt der Proxy das Experiment.
  */
 export function estimateInputTokens(body: { messages?: unknown; tools?: unknown }, factor: number): number {
+  return Math.ceil(referenceInputTokens(body) * factor);
+}
+
+/** Referenzwert eines Requests vor dem Faktor: o200k_base über Nachrichten und Tools plus fester Aufschlag. */
+export function referenceInputTokens(body: { messages?: unknown; tools?: unknown }): number {
   const messages = Array.isArray(body.messages) ? body.messages.length : 0;
   const tools = Array.isArray(body.tools) ? body.tools.length : 0;
   const text = JSON.stringify({ messages: body.messages ?? [], tools: body.tools ?? [] });
-  const reference = countReferenceTokens(text) + messages * INPUT_OVERHEAD_PER_MESSAGE + tools * INPUT_OVERHEAD_PER_TOOL;
-  return Math.ceil(reference * factor);
+  return countReferenceTokens(text) + messages * INPUT_OVERHEAD_PER_MESSAGE + tools * INPUT_OVERHEAD_PER_TOOL;
 }

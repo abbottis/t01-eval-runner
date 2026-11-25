@@ -2,13 +2,14 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CriterionResult, CriticalFlag, FxRate, RoutePrice, TaskEntry, TrialStatus } from "../../contracts/index.ts";
 import { Ledger } from "../accounting/ledger.ts";
+import { JUDGE_TOKENIZER_FACTORS, judgeTokenizerFactor } from "../accounting/tokenizer-factors.ts";
 import { checkGenerations, type GenerationCheckResult } from "../accounting/generation-check.ts";
 import { reconcileWithBackoff } from "../accounting/reconcile.ts";
 import { judgeWorstCaseUsd, planScreen, type ScreenPlan } from "../budget/preflight.ts";
 import type { JudgedScore } from "../grading/aggregate.ts";
 import { type JudgePanel, type JudgeVoteResult, MAX_JUDGE_ATTEMPTS } from "../grading/judge.ts";
 import { piMaxTokensPerRequest } from "../pi/trial-session.ts";
-import type { ResolvedProfile } from "../profile/load.ts";
+import { PROVISIONAL_TOKENIZER_FACTOR, type ResolvedProfile } from "../profile/load.ts";
 import { DEFAULT_REASONING_SHARE } from "../proxy/params.ts";
 import { ModelProxy } from "../proxy/server.ts";
 import { writeRunReport } from "../reporting/bundle.ts";
@@ -154,6 +155,8 @@ export interface ScreenOptions {
   judgePrices?: Record<string, RoutePrice>;
   /** Reasoning-Steuerung der Kandidatenroute aus /models (Befund C.6); ohne Angabe `unknown`, Deckel als Budget. */
   reasoningRoute?: ReasoningRoute;
+  /** Tokenizer-Faktoren je Judge-Modell; Standard: Runner-Tabelle. Judge ohne Eintrag: vorläufig 1,5. */
+  judgeTokenizerFactors?: { version: string; factors: Readonly<Record<string, number>> };
   outRoot: string;
   /** Runnerstand; grader_images aus der Startprüfung (C.4/R2) */
   runner: { version: string; commit: string; grader_images?: ResolvedGraderImage[] };
@@ -185,6 +188,8 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
   const pair = opts.suite.manifest.judges;
   const judgedTasks = tasks.filter((t) => t.graders.some((g) => g.kind === "judge"));
   const judgePrices = opts.judgePrices ?? {};
+  const judgeTable = opts.judgeTokenizerFactors ?? JUDGE_TOKENIZER_FACTORS;
+  const judgeFactor = (model: string) => judgeTokenizerFactor(model, PROVISIONAL_TOKENIZER_FACTOR, judgeTable.factors);
   const judgeCost = judgeWorstCaseUsd(tasks, pair, judgePrices, MAX_JUDGE_ATTEMPTS);
   const judgeEur = opts.fx ? judgeCost.usd * opts.fx.eur_per_usd : 0;
   const plan = planScreen(tasks, opts.price, opts.fx, profile.budget, { judge_eur: opts.planned.judge_eur + judgeEur, setup_eur: opts.planned.setup_eur });
@@ -235,7 +240,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     });
     const proxyUrl = await proxy.listen();
     const judgePanel = judgedTasks.length
-      ? new ProxyJudgePanel({ ledger, proxy, proxyUrl, experimentId, runId, prices: judgePrices, deadlineMs: startMs + profile.experiment.active_deadline_total_minutes * 60_000, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) })
+      ? new ProxyJudgePanel({ ledger, proxy, proxyUrl, experimentId, runId, prices: judgePrices, deadlineMs: startMs + profile.experiment.active_deadline_total_minutes * 60_000, tokenizerFactor: (m) => judgeFactor(m).factor, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) })
       : undefined;
     const experimentDeadline = startMs + profile.experiment.active_deadline_screen_minutes * 60_000;
     globalDeadline = startMs + profile.experiment.active_deadline_total_minutes * 60_000;
@@ -417,6 +422,11 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         preset: profile.experiment.preset,
         thinking: { mode: profile.model.thinking, ...(profile.model.thinking_effort ? { effort: profile.model.thinking_effort } : {}) },
         reasoning_cap: { control: profile.model.thinking === "off" ? "off" : (opts.reasoningRoute?.control ?? "unknown") },
+        tokenizer: {
+          candidate: { model: profile.model.id, factor: opts.profile.tokenizerFactor, provisional: opts.profile.tokenizerFactorProvisional },
+          judges: pair && judgedTasks.length ? [...new Set(pair.judges.map((j) => j.model))].map(judgeFactor) : [],
+          judge_table_version: judgeTable.version,
+        },
         judges: pair && judgedTasks.length ? { pair_id: pair.pair_id, pair_version: pair.pair_version, judges: pair.judges.map((j) => ({ judge_id: j.judge_id, model: j.model })) } : null,
         price: opts.price!,
         fx: opts.fx!,
