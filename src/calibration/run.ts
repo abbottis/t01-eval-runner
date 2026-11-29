@@ -259,7 +259,14 @@ export function dehyphenate(s: string): string {
   return s.replace(/(\p{L})- (\p{Ll})/gu, "$1$2");
 }
 
-const QUOTED = /[„“"«]([^„“”"«»]{8,}?)[“”"»]/g;
+/** Bisherige Lesart: nur Spannen ab 8 Zeichen; kurze Werte wie "must" bleiben unverbraucht. */
+const QUOTED_LONG = /[„“"«]([^„“”"«»]{8,}?)[“”"»]/g;
+/**
+ * Paarweise Lesart: "…" schließt nur mit " (mit \" darin), „…“ und “…” mit “ oder ”, «…» mit ». Kurze Werte werden
+ * verbraucht, sonst öffnet ihr schließendes Zeichen ein Scheinzitat über den Text des Judges dazwischen, etwa
+ * "must". plan.json: "estimate_id" (Befund Kalibrierung 2026-11-29, A3).
+ */
+const QUOTED_PAIRED = /"((?:[^"\\]|\\.)*)"|[„“]([^„“”]*)[“”]|«([^«»]*)»/g;
 /** „ / “, „; “, Auslassungen und redaktionelle Einfügungen wie „[beruhen]“ trennen Teilstellen. */
 const SEPARATORS = /\s+\/\s+|;\s+|\[[^\]\n]{0,40}\]|\.\.\.|…/;
 /** Zeilenumbrüche und Satzgrenzen: Judges setzen wörtliche Sätze aus verschiedenen Absätzen ohne „…“ zusammen. */
@@ -270,10 +277,14 @@ const SENTENCE_BREAKS = /\n+|(?<=[.!?])\s+(?=[\p{Lu}\d])/u;
  * mehrere Stellen mit „/“, „;“ oder Auslassungen aneinander (Befund Vorprüfung 2026-11-10), fügen Wörter in eckigen
  * Klammern ein oder montieren Sätze aus verschiedenen Absätzen (Befund Kalibrierung 2026-11-10). Zitierte Spannen
  * gelten einzeln, sonst wird an diesen Trennern und an Satzgrenzen geteilt. Jeder Satz muss für sich wörtlich im
- * Material stehen; Teile unter 8 Zeichen zählen nicht.
+ * Material stehen; Teile unter 8 Zeichen zählen nicht. Zitate werden auf zwei Arten gelesen (`quotes`): wie bisher nur
+ * lange Spannen oder paarweise (QUOTED_PAIRED).
  */
-export function evidenceSegments(evidence: string): string[] {
-  const quoted = [...evidence.matchAll(QUOTED)].map((m) => m[1]!);
+export function evidenceSegments(evidence: string, quotes: "long" | "paired" = "long"): string[] {
+  const quoted =
+    quotes === "long"
+      ? [...evidence.matchAll(QUOTED_LONG)].map((m) => m[1]!)
+      : [...evidence.matchAll(QUOTED_PAIRED)].map((m) => unescapeEvidence(m[1] ?? m[2] ?? m[3] ?? "")).filter((q) => q.length >= 8);
   const parts = quoted.length ? quoted : [evidence];
   return parts
     .flatMap((p) => p.split(SEPARATORS))
@@ -283,7 +294,8 @@ export function evidenceSegments(evidence: string): string[] {
 }
 
 /** Kopf- und Endzeilen, mit denen der Runner das Material im Prompt abgrenzt (src/grading/judge.ts); nicht Teil des Materials. */
-const MATERIAL_MARKER = /={3}\s*(?:ENDE\s+)?MATERIAL\s+\d+(?:\s*\[[^\]\n]*\])?(?::[^=\n]*)?\s*={3}/gi;
+// Auch gekürzt mitzitiert, etwa „=== MATERIAL 1 ... Arbeitsergebnis: README.md ===“ (Befund Kalibrierung 2026-11-29, A7).
+const MATERIAL_MARKER = /={3}\s*(?:ENDE\s+)?MATERIAL\s+\d+[^=\n]*={3}/gi;
 
 /** JSON-Maskierung zurücknehmen, wie Judges sie aus Code oder JSON übernehmen (Befund Kalibrierung 2026-11-29). */
 export function unescapeEvidence(s: string): string {
@@ -314,9 +326,16 @@ export function evidenceDetail(vote: JudgeVoteResult, input: JudgeInput | null):
   const raw = input.material.map((m) => m.text).join("\n");
   const materials = [normEvidence(raw), normEvidence(dehyphenate(raw.replace(/\s+/g, " ")))];
   const evidences = [...vote.vote.criteria.map((c) => c.evidence), ...vote.vote.critical_flags.filter((f) => f.triggered).map((f) => f.evidence)];
+  // Bezeichnungen aus dem Materialkopf, z. B. „Arbeitsergebnis: README.md“; Judges stellen sie dem Zitat voran.
+  const labels = input.material.map((m) => normEvidence(m.label)).filter((l) => l.length > 0);
   const inMaterial = (seg: string) => materials.some((m) => m.includes(seg));
-  const located = (seg: string) => {
+  const located = (seg: string): boolean => {
     if (inMaterial(seg)) return true;
+    for (const label of labels) {
+      if (!seg.startsWith(label)) continue;
+      const rest = seg.slice(label.length).replace(/^[\s:=]+/, "");
+      if (rest.length >= 8 && located(rest)) return true;
+    }
     // Vorangestellter Hinweis wie „Artikel: …“ oder „Material 1, Maßnahme 1: …“
     const colon = seg.indexOf(": ");
     return colon > 0 && colon <= 40 && inMaterial(seg.slice(colon + 2));
@@ -324,8 +343,8 @@ export function evidenceDetail(vote: JudgeVoteResult, input: JudgeInput | null):
   const variantFound = (e: string) => {
     const whole = normEvidence(e);
     if (whole.length >= 8 && located(whole)) return true;
-    const segs = evidenceSegments(e);
-    return segs.length > 0 && segs.every(located);
+    const all = (segs: string[]) => segs.length > 0 && segs.every(located);
+    return all(evidenceSegments(e, "paired")) || all(evidenceSegments(e, "long"));
   };
   const missing = evidences.filter((e) => !evidenceVariants(e).some(variantFound));
   return { found: evidences.length - missing.length, total: evidences.length, missing };

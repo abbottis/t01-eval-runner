@@ -203,6 +203,49 @@ describe("Worst Case und Belege", () => {
     no("=== MATERIAL 1 [0123456789ab]: README.md ===");
   });
 
+  it("JSON-Montagen mit kurzen Werten und mitzitierte Materialbezeichnungen (Befund Kalibrierung 2026-11-29, A3/A7)", () => {
+    const material = [
+      { label: "Arbeitsergebnis: README.md", text: "[Datei fehlt im Arbeitsergebnis.]" },
+      {
+        label: "Arbeitsergebnis: requirements.json",
+        text: [
+          "{",
+          '  "requirements": [',
+          '    { "id": "R7", "title": "Aktualisierte Datenschutzerklärung", "priority": "must", "sources": ["B-9"], "estimate_ids": ["S7"], "note": null },',
+          '    { "id": "R11", "title": "Test und Go-live bis 12.03.2027 mit Go-live-Koordination", "priority": "must", "sources": ["B-2", "K-4", "K-6"], "estimate_ids": ["S11", "S12"], "note": null },',
+          '    { "id": "R12", "title": "Projektleitung und Abstimmungen", "priority": "must", "sources": ["K-5", "T-1"], "estimate_ids": ["S13"], "note": null }',
+          "  ]",
+          "}",
+        ].join("\n"),
+      },
+      {
+        label: "Arbeitsergebnis: plan.json",
+        text: '{\n  "tasks": [\n    { "id": "T1", "title": "Projektleitung und Abstimmungen", "estimate_id": "S13", "role": "pl", "effort_pt": 5 },\n    { "id": "T9", "estimate_id": "S11" },\n    { "id": "T10", "estimate_id": "S12" }\n  ]\n}',
+      },
+    ];
+    const input = { judge_input_version: 1 as const, task_id: "A3", material };
+    const v = (evidence: string): JudgeVoteResult => ({ judge_id: "a", model: "a/m", status: "valid", attempts: 1, error: null, vote: { criteria: [{ id: "C1", points: 0, evidence, reason: "r" }], critical_flags: [] } });
+    const ok = (e: string) => expect(evidenceCheck(v(e), input), e).toEqual({ found: 1, total: 1 });
+    const no = (e: string) => expect(evidenceCheck(v(e), input), e).toEqual({ found: 0, total: 1 });
+    // Sol a3-c1: Felder mehrerer Objekte und Dateien, kurze Werte wie "must" zwischen den Zitaten
+    ok('requirements.json: "id": "R11", "title": "Test und Go-live bis 12.03.2027 mit Go-live-Koordination", "priority": "must"; "id": "R12", "title": "Projektleitung und Abstimmungen", "priority": "must". plan.json: "estimate_id": "S11"; "estimate_id": "S12"; "estimate_id": "S13".');
+    // Sol a3-g1: deutsche Anführungszeichen um JSON mit geraden Anführungszeichen
+    ok('requirements.json: „"id": "R12", "title": "Projektleitung und Abstimmungen", "priority": "must"“; plan.json: „"estimate_id": "S13", "role": "pl", "effort_pt": 5“');
+    // Qwen a3-f1: maskiertes JSON-Objekt in Anführungszeichen, danach Kommentar des Judges
+    ok('requirements.json enthält zu B-9 nur: "{ \\"id\\": \\"R7\\", \\"title\\": \\"Aktualisierte Datenschutzerklärung\\", \\"priority\\": \\"must\\", \\"sources\\": [\\"B-9\\"], \\"estimate_ids\\": [\\"S7\\"], \\"note\\": null }" – eine Anforderung zur Cookie-Einwilligung fehlt.');
+    // Bisherige Lesart bleibt: ganzes Objekt in geraden Anführungszeichen ohne Maskierung
+    ok('requirements.json: "{ "id": "R11", "title": "Test und Go-live bis 12.03.2027 mit Go-live-Koordination", "priority": "must", "sources": ["B-2", "K-4", "K-6"], "estimate_ids": ["S11", "S12"], "note": null }"');
+    // a7-f2: gekürzte Kopfzeile, Bezeichnung mit „===“ oder mit doppeltem Vorsatz
+    ok("=== MATERIAL 1 ... Arbeitsergebnis: README.md === [Datei fehlt im Arbeitsergebnis.]");
+    ok("Arbeitsergebnis: README.md === [Datei fehlt im Arbeitsergebnis.]");
+    ok("Arbeitsergebnis: README.md: „[Datei fehlt im Arbeitsergebnis.]“");
+    // Weiterhin nicht gefunden: erfundener Titel neben echten kurzen Werten, erfundener Text hinter einer Bezeichnung
+    no('requirements.json: "id": "R12", "title": "Projektleitung und Steuerung", "priority": "must". plan.json: "estimate_id": "S13".');
+    no('requirements.json: "id": "R11", "title": "Test und Go-live bis 12.03.2027 mit Go-live-Koordination"; "title": "Cookie-Einwilligung einbinden"');
+    no("Arbeitsergebnis: README.md === [Datei leer im Arbeitsergebnis.]");
+    no("Arbeitsergebnis: requirements.json: Cookie-Einwilligung fehlt vollständig");
+  });
+
   it("Belegstelle zählt nur, wenn sie wörtlich im Material steht", () => {
     const input = { judge_input_version: 1 as const, task_id: "A1", material: [{ label: "Artikel", text: "Text mit Beleg   C4 und\nBeleg C5." }] };
     expect(evidenceCheck(vote("a", FULL), input)).toEqual({ found: 2, total: 7 });
