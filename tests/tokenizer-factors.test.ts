@@ -45,12 +45,17 @@ describe("Empfehlung und Judge-Tabelle", () => {
     expect(judgeTokenizerFactor("j/y", 1.5, { "j/x": 1.8 })).toEqual({ model: "j/y", factor: 1.5, source: "fallback" });
   });
 
-  it("Tabelle Version 1: Werte aus der Auswertung 2026-11-25, nie unter 1,25; unbekannte Judges (z. B. hydrogen) vorläufig", () => {
-    expect(JUDGE_TOKENIZER_FACTORS.version).toBe("1");
-    expect(JUDGE_TOKENIZER_FACTORS.factors).toEqual({ "openai/gpt-6.1-sol": 1.25, "google/gemini-3.8-flash": 1.28 });
+  it("Tabelle Version 2: Werte aus den Auswertungen 2026-11-25 und 2026-11-29, nie unter 1,25; unbekannte Judges vorläufig", () => {
+    expect(JUDGE_TOKENIZER_FACTORS.version).toBe("2");
+    expect(JUDGE_TOKENIZER_FACTORS.factors).toEqual({
+      "openai/gpt-6.1-sol": 1.25,
+      "google/gemini-3.8-flash": 1.28,
+      "qwen/qwen4-max": 1.25,
+      "google/gemini-4-hydrogen": 1.26,
+    });
     for (const f of Object.values(JUDGE_TOKENIZER_FACTORS.factors)) expect(f).toBeGreaterThanOrEqual(MIN_TOKENIZER_FACTOR);
-    expect(judgeTokenizerFactor("google/gemini-3.8-flash", 1.5)).toMatchObject({ factor: 1.28, source: "table" });
-    expect(judgeTokenizerFactor("google/gemini-4-hydrogen", 1.5)).toMatchObject({ factor: 1.5, source: "fallback" });
+    expect(judgeTokenizerFactor("qwen/qwen4-max", 1.5)).toMatchObject({ factor: 1.25, source: "table" });
+    expect(judgeTokenizerFactor("example/unbekannt", 1.5)).toMatchObject({ factor: 1.5, source: "fallback" });
   });
 });
 
