@@ -174,6 +174,35 @@ describe("Worst Case und Belege", () => {
     no("im Zeitraum 2022 bis 2024 genutzt");
   });
 
+  it("Platzhalter, JSON-Maskierung und mitzitierte Materialmarkierungen (Befund Kalibrierung 2026-11-29)", () => {
+    const material = [
+      { label: "README.md", text: "[Datei fehlt im Arbeitsergebnis.]" },
+      { label: "config.json", text: '{\n  "password": "admin123",\n  "url": "https://example.test/api"\n}' },
+      { label: "Artikel", text: "## Zusammenfassung\nBelastbarer ist vor allem der Trend über drei Jahre." },
+      { label: "app.js", text: 'const msg = "{\\"ok\\": true}";' },
+    ];
+    const input = { judge_input_version: 1 as const, task_id: "A5", material };
+    const v = (evidence: string): JudgeVoteResult => ({ judge_id: "a", model: "a/m", status: "valid", attempts: 1, error: null, vote: { criteria: [{ id: "C4", points: 0, evidence, reason: "r" }], critical_flags: [] } });
+    const ok = (e: string) => expect(evidenceCheck(v(e), input), e).toEqual({ found: 1, total: 1 });
+    const no = (e: string) => expect(evidenceCheck(v(e), input), e).toEqual({ found: 0, total: 1 });
+    // Platzhalter des Runners für eine fehlende Datei, auch mit Vorsatz
+    ok("[Datei fehlt im Arbeitsergebnis.]");
+    ok("README.md: [Datei fehlt im Arbeitsergebnis.]");
+    // Zitat aus JSON mit maskierten Anführungszeichen, auch über Zeilen
+    ok('\\"password\\": \\"admin123\\"');
+    ok('{\\n  \\"password\\": \\"admin123\\",');
+    // Material enthält selbst maskierte Anführungszeichen: die unveränderte Lesart passt
+    ok('const msg = "{\\"ok\\": true}";');
+    // Mitzitierte Kopf- und Endzeilen des Prompts
+    ok("=== MATERIAL 3 [0123456789ab]: Artikel ===\n## Zusammenfassung\nBelastbarer ist vor allem der Trend über drei Jahre.");
+    ok("Belastbarer ist vor allem der Trend über drei Jahre. === ENDE MATERIAL 3 [0123456789ab] ===");
+    // Weiterhin nicht gefunden: abweichender Wortlaut, erfundener Wert, nur eine Markierung
+    no("Belastbar ist vor allem der Trend über drei Jahre.");
+    no('\\"password\\": \\"geheim999\\"');
+    no("[Datei fehlt im Ergebnis.]");
+    no("=== MATERIAL 1 [0123456789ab]: README.md ===");
+  });
+
   it("Belegstelle zählt nur, wenn sie wörtlich im Material steht", () => {
     const input = { judge_input_version: 1 as const, task_id: "A1", material: [{ label: "Artikel", text: "Text mit Beleg   C4 und\nBeleg C5." }] };
     expect(evidenceCheck(vote("a", FULL), input)).toEqual({ found: 2, total: 7 });

@@ -282,9 +282,35 @@ export function evidenceSegments(evidence: string): string[] {
     .filter((p) => p.length >= 8);
 }
 
-/** Prüft je Belegstelle, ob alle ihre Teilstellen wörtlich (normalisiert) im Material stehen. */
+/** Kopf- und Endzeilen, mit denen der Runner das Material im Prompt abgrenzt (src/grading/judge.ts); nicht Teil des Materials. */
+const MATERIAL_MARKER = /={3}\s*(?:ENDE\s+)?MATERIAL\s+\d+(?:\s*\[[^\]\n]*\])?(?::[^=\n]*)?\s*={3}/gi;
+
+/** JSON-Maskierung zurücknehmen, wie Judges sie aus Code oder JSON übernehmen (Befund Kalibrierung 2026-11-29). */
+export function unescapeEvidence(s: string): string {
+  return s.replace(/\\(["\\/])/g, "$1").replace(/\\n/g, "\n").replace(/\\t/g, "\t");
+}
+
+/**
+ * Lesarten einer Belegangabe: wie angegeben und mit zurückgenommener JSON-Maskierung (falls das Material selbst
+ * maskiert ist, passt die erste), jeweils ohne mitzitierte Materialmarkierungen.
+ */
+export function evidenceVariants(evidence: string): string[] {
+  return [...new Set([evidence, unescapeEvidence(evidence)])].map((e) => e.replace(MATERIAL_MARKER, "\n"));
+}
+
+/**
+ * Prüft je Belegstelle, ob sie wörtlich (normalisiert) im Material steht: zuerst als Ganzes, sonst jede ihrer
+ * Teilstellen. Die Ganzprüfung erkennt auch Stellen, die die Zerlegung leert, etwa den Platzhalter
+ * „[Datei fehlt im Arbeitsergebnis.]“ (Befund Kalibrierung 2026-11-29).
+ */
 export function evidenceCheck(vote: JudgeVoteResult, input: JudgeInput | null): { found: number; total: number } {
-  if (!vote.vote || !input) return { found: 0, total: 0 };
+  const { found, total } = evidenceDetail(vote, input);
+  return { found, total };
+}
+
+/** Wie evidenceCheck, zusätzlich die nicht gefundenen Belegstellen im Wortlaut des Judges. */
+export function evidenceDetail(vote: JudgeVoteResult, input: JudgeInput | null): { found: number; total: number; missing: string[] } {
+  if (!vote.vote || !input) return { found: 0, total: 0, missing: [] };
   const raw = input.material.map((m) => m.text).join("\n");
   const materials = [normEvidence(raw), normEvidence(dehyphenate(raw.replace(/\s+/g, " ")))];
   const evidences = [...vote.vote.criteria.map((c) => c.evidence), ...vote.vote.critical_flags.filter((f) => f.triggered).map((f) => f.evidence)];
@@ -295,11 +321,14 @@ export function evidenceCheck(vote: JudgeVoteResult, input: JudgeInput | null): 
     const colon = seg.indexOf(": ");
     return colon > 0 && colon <= 40 && inMaterial(seg.slice(colon + 2));
   };
-  const found = evidences.filter((e) => {
+  const variantFound = (e: string) => {
+    const whole = normEvidence(e);
+    if (whole.length >= 8 && located(whole)) return true;
     const segs = evidenceSegments(e);
     return segs.length > 0 && segs.every(located);
-  }).length;
-  return { found, total: evidences.length };
+  };
+  const missing = evidences.filter((e) => !evidenceVariants(e).some(variantFound));
+  return { found: evidences.length - missing.length, total: evidences.length, missing };
 }
 
 export async function runCalibration(opts: CalibrateOptions): Promise<CalibrateResult> {
