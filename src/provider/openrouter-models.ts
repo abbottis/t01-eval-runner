@@ -43,7 +43,12 @@ export async function fetchModelEntry(baseUrl: string, modelId: string, fetchImp
   return body.data?.find((m) => m.id === modelId) ?? null;
 }
 
-export function routePriceFromEntry(entry: OpenRouterModelEntry, source: string, retrievedAt: string): RoutePrice {
+/**
+ * `maxPromptTokens`: größter Prompt, den ein einzelner Request erreichen kann (z. B. Input-Grenze eines Judges oder
+ * größte Input-Hülle einer Aufgabe). Staffeln mit `min_prompt_tokens` darüber sind unerreichbar und zählen nicht.
+ * Ohne Angabe zählt jede Staffel.
+ */
+export function routePriceFromEntry(entry: OpenRouterModelEntry, source: string, retrievedAt: string, maxPromptTokens?: number): RoutePrice {
   const p = entry.pricing ?? {};
   const required = (key: string): number => {
     const v = p[key];
@@ -51,8 +56,14 @@ export function routePriceFromEntry(entry: OpenRouterModelEntry, source: string,
     return Number(v);
   };
   // Preisstaffeln (`overrides`: Uhrzeit, Wochentag, Promptgröße): je Feld der höchste Wert, damit Reservierung und
-  // Startregel nie zu niedrig rechnen (Befund Pilot 1, 2026-12-01: DeepSeek werktags zeitweise doppelt)
-  const tiers = Array.isArray(p.overrides) ? (p.overrides as Array<Record<string, unknown>>) : [];
+  // Startregel nie zu niedrig rechnen (Befund Pilot 1, 2026-12-01: DeepSeek werktags zeitweise doppelt).
+  // Ausnahme: Staffeln nach Promptgröße, die kein Request erreichen kann (Befund Screen 2026-12-01: Sol ab 272k
+  // Prompt-Tokens, Judge-Requests höchstens 20k; die Staffel ließ die Startregel 2,76 statt 1,88 EUR rechnen).
+  const reachable = (t: Record<string, unknown>): boolean => {
+    const min = Number(t.min_prompt_tokens);
+    return maxPromptTokens === undefined || !Number.isFinite(min) || min <= maxPromptTokens;
+  };
+  const tiers = (Array.isArray(p.overrides) ? (p.overrides as Array<Record<string, unknown>>) : []).filter(reachable);
   const withTiers = (key: string, base: number): number =>
     Math.max(base, ...tiers.map((t) => Number(t[key])).filter((v) => Number.isFinite(v)));
   const optional = (key: string): number | undefined => (p[key] === undefined ? undefined : withTiers(key, Number(p[key])));
@@ -105,13 +116,20 @@ export async function fetchEndpoints(baseUrl: string, modelId: string, fetchImpl
  * Tarif bei fester Route (`provider_order` ohne Fallback): je Preisfeld der höchste Wert unter den erlaubten
  * Anbietern, damit Reservierung und Startregel nicht zu niedrig rechnen. Fehlt ein genannter Anbieter, Fehler.
  */
-export function routePriceForProviders(modelId: string, endpoints: OpenRouterEndpoint[], providers: string[], source: string, retrievedAt: string): RoutePrice {
+export function routePriceForProviders(
+  modelId: string,
+  endpoints: OpenRouterEndpoint[],
+  providers: string[],
+  source: string,
+  retrievedAt: string,
+  maxPromptTokens?: number,
+): RoutePrice {
   const norm = (x: string | undefined) => (x ?? "").toLowerCase();
   const matched = providers.map((p) => {
     // Genau der genannte Endpunkt (Tag wie „openai“ oder „google-ai-studio“); Varianten wie „openai/fast“ zählen nicht
     const e = endpoints.find((x) => norm(x.tag) === norm(p)) ?? endpoints.find((x) => norm(x.provider_name) === norm(p));
     if (!e) throw new Error(`${modelId}: Anbieter „${p}“ nicht unter den Endpunkten`);
-    return routePriceFromEntry({ id: `${modelId}@${p}`, ...(e.pricing ? { pricing: e.pricing } : {}) }, source, retrievedAt);
+    return routePriceFromEntry({ id: `${modelId}@${p}`, ...(e.pricing ? { pricing: e.pricing } : {}) }, source, retrievedAt, maxPromptTokens);
   });
   const max = (f: (r: RoutePrice) => number | undefined) => {
     const vals = matched.map(f).filter((v): v is number => v !== undefined);

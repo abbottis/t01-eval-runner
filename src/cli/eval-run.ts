@@ -111,11 +111,13 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
   }
   // Feste Route: Preis des genannten Endpunkts (höchster Wert, falls mehrere), sonst modellweit aus /models
   const order = profile.profile.model.provider_order;
+  // Größter Prompt eines einzelnen Requests: höchstens die größte Input-Hülle einer Aufgabe (Preisstaffeln nach Promptgröße)
+  const maxPrompt = Math.max(...suite.manifest.tasks.map((t) => t.limits.max_input_tokens));
   let price: ReturnType<typeof routePriceFromEntry>;
   try {
     price = order
-      ? routePriceForProviders(entry.id, await fetchEndpoints(baseUrl, entry.id), order, `${baseUrl}/models/${entry.id}/endpoints (${order.join(", ")})`, new Date().toISOString())
-      : routePriceFromEntry(entry, `${baseUrl}/models`, new Date().toISOString());
+      ? routePriceForProviders(entry.id, await fetchEndpoints(baseUrl, entry.id), order, `${baseUrl}/models/${entry.id}/endpoints (${order.join(", ")})`, new Date().toISOString(), maxPrompt)
+      : routePriceFromEntry(entry, `${baseUrl}/models`, new Date().toISOString(), maxPrompt);
   } catch (e) {
     err(`nicht gestartet: ${(e as Error).message}`);
     return 3;

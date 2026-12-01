@@ -114,6 +114,17 @@ describe("Routenpreis und Pflicht-Reasoning", () => {
     expect(r.prices["judge-a"]).toMatchObject({ input: 0.000003, output: 0.000006 });
     expect(r.blockers).toEqual(["Judge judge-b: familie-b/judge-b: Route erlaubt kein Non-Thinking (reasoning.mandatory)"]);
   });
+  it("Judge-Routen: Preisstaffel über der Input-Grenze des Judges zählt nicht (Befund Screen 2026-12-01)", async () => {
+    const tiers = [{ min_prompt_tokens: 10_000_000, prompt: "0.00009", completion: "0.00009" }, { min_prompt_tokens: 1, prompt: "0.000005" }];
+    const fetchImpl = (async (url: string) => {
+      if (url.endsWith("/models")) return Response.json({ data: [{ id: "familie-a/judge-a", pricing: { prompt: "0.00001", completion: "0.00001" } }, { id: "familie-b/judge-b", pricing: { prompt: "0.000001", completion: "0.000001" } }] });
+      if (url.includes("/models/familie-a/judge-a/endpoints")) return Response.json({ data: { endpoints: [{ tag: "anbieter-a", pricing: { prompt: "0.000003", completion: "0.000006", overrides: tiers } }] } });
+      return new Response("nicht gefunden", { status: 404 });
+    }) as typeof fetch;
+    const suite = await loadSuite({ dir: FIXTURE, devMode: true });
+    const r = await resolveJudgeRoutes("http://fake/api/v1", suite.manifest.judges, fetchImpl);
+    expect(r.prices["judge-a"]).toMatchObject({ input: 0.000005, output: 0.000006 });
+  });
 });
 
 describe("Kalibrier-Konfiguration", () => {
