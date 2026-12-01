@@ -67,13 +67,17 @@ export function routePriceFromEntry(entry: OpenRouterModelEntry, source: string,
 /**
  * SPEC 12a: Startregel für `thinking: off`. Meldet /models Pflicht-Reasoning oder fehlt `none` unter den Efforts,
  * gilt Non-Thinking als nicht verfügbar; der Lauf startet nicht. Gilt für Kandidaten und Judges.
- * Fehlt die Angabe ganz, bleibt es beim bisherigen Stand (SPEC 12: Abschaltung nicht nachgewiesen).
+ * Fehlen die Stufen und ist Reasoning voreingestellt (`default_enabled` nicht false), ebenso (R2, 2026-12-01).
+ * Fehlt `reasoning` ganz, denkt die Route nicht; `off` ist dann ohne Wirkung zulässig.
  */
 export function thinkingOffBlocker(entry: OpenRouterModelEntry, thinking: "standard" | "off"): string | null {
   if (thinking !== "off" || !entry.reasoning) return null;
   if (entry.reasoning.mandatory === true) return `${entry.id}: Route erlaubt kein Non-Thinking (reasoning.mandatory)`;
   const efforts = entry.reasoning.supported_efforts;
   if (efforts && !efforts.includes("none")) return `${entry.id}: Route erlaubt kein Non-Thinking (kein Effort none)`;
+  // Ohne Stufenangabe und mit Reasoning als Voreinstellung ist keine Abschaltung dokumentiert (SPEC 12, R2):
+  // Weglassen der Felder ließe die Route weiter denken.
+  if (!efforts && entry.reasoning.default_enabled !== false) return `${entry.id}: Route erlaubt kein Non-Thinking (Abschaltung nicht dokumentiert)`;
   return null;
 }
 

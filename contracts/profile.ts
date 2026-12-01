@@ -22,6 +22,10 @@ export const ModelConfig = z.object({
   thinking_effort: z.string().min(1).optional(),
   // null = vorläufig 1,5; nach Kalibrierung mindestens 1,25 (Konzept 7.4)
   tokenizer_factor: z.number().min(1.25).nullable(),
+  // Feste Providerroute ohne Fallback (Konzept 3.1, 11.x: kein modellweiter Mindestpreis); Endpunkt-Tags aus
+  // /models/<id>/endpoints, z. B. ["deepseek"]. Fehlt das Feld, verteilt OpenRouter frei und der Runner rechnet
+  // mit dem Preis aus /models.
+  provider_order: z.array(z.string().min(1)).min(1).optional(),
 });
 
 export const ExperimentConfig = z.object({

@@ -29,7 +29,7 @@ export interface Harness {
   proxy: ModelProxy;
   proxyUrl: string;
   experimentId: string;
-  addTrial(over?: Partial<TrialInit> & { role?: Role; reasoningShare?: number; reasoningRoute?: ReasoningRoute; tokenizerFactor?: number }): string;
+  addTrial(over?: Partial<TrialInit> & { role?: Role; reasoningShare?: number; reasoningRoute?: ReasoningRoute; tokenizerFactor?: number; providerOrder?: string[] }): string;
   chat(token: string, body: Record<string, unknown>, headers?: Record<string, string>): Promise<Response>;
   cleanup(): Promise<void>;
 }
@@ -68,7 +68,7 @@ export async function createHarness(opts: { budgetEur?: Partial<{ candidate: num
     proxy,
     proxyUrl,
     experimentId,
-    addTrial({ reasoningShare, reasoningRoute, tokenizerFactor, ...over } = {}) {
+    addTrial({ reasoningShare, reasoningRoute, tokenizerFactor, providerOrder, ...over } = {}) {
       const trial_id = over.trial_id ?? `trial-${++trialSeq}`;
       ledger.registerTrial({
         trial_id,
@@ -83,7 +83,7 @@ export async function createHarness(opts: { budgetEur?: Partial<{ candidate: num
         deadline_ms: now() + 5 * 60_000,
         ...over,
       });
-      return proxy.issueCredential(trial_id, { ...(reasoningShare !== undefined ? { reasoningShare } : {}), ...(reasoningRoute ? { reasoningRoute } : {}), ...(tokenizerFactor !== undefined ? { tokenizerFactor } : {}) });
+      return proxy.issueCredential(trial_id, { ...(reasoningShare !== undefined ? { reasoningShare } : {}), ...(reasoningRoute ? { reasoningRoute } : {}), ...(tokenizerFactor !== undefined ? { tokenizerFactor } : {}), ...(providerOrder ? { providerOrder } : {}) });
     },
     chat(token, body, headers = {}) {
       return fetch(`${proxyUrl}/chat/completions`, {

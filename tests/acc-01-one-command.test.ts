@@ -285,6 +285,54 @@ describe("Provider lehnt den Zugang ab (Befund qwen-Screen 2026-11-25)", () => {
   });
 });
 
+describe("Feste Kandidatenroute über eval (Etappe D, R1)", () => {
+  async function withOrder(order: string): Promise<void> {
+    const path = join(profilesDir, "test-kandidat.yaml");
+    const text = await readFile(path, "utf8");
+    await writeFile(path, text.replace(/^(\s*)thinking: standard(.*)$/m, `$1thinking: standard$2\n$1provider_order: [${order}]`));
+  }
+
+  it("Preis aus dem genannten Endpunkt, provider.order ohne Fallback, Route in Manifest und Bericht", async () => {
+    await withOrder("anbieter-b");
+    fake.endpoints.set(MODEL, [
+      { tag: "anbieter-a", provider_name: "A", pricing: { prompt: "0.00000001", completion: "0.00000004" } },
+      { tag: "anbieter-b", provider_name: "B", pricing: { prompt: "0.0000002", completion: "0.0000008" } },
+    ]);
+    const calling = new ProxyCallingAdapter();
+    fake.enqueue({ kind: "json", id: "g-route", usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }, provider: "B" });
+    fake.generations.set("g-route", { id: "g-route" });
+    expect(await runEval(argv("--task", "A1"), deps({ adapters: { ...adapters, n8n: calling } }))).toBe(0);
+    const sent = fake.requests.find((r) => r.path.endsWith("/chat/completions"))!;
+    expect(sent.body.provider).toEqual({ order: ["anbieter-b"], allow_fallbacks: false });
+    const outDir = JSON.parse(out.at(-1)!).out_dir as string;
+    const report = JSON.parse(await readFile(join(outDir, "report.json"), "utf8"));
+    expect(report.manifest.route).toEqual({ provider_order: ["anbieter-b"] });
+    expect(report.manifest.price).toMatchObject({ input: 0.0000002, output: 0.0000008 });
+    expect(report.manifest.price.source).toContain("/endpoints (anbieter-b)");
+    expect(await readFile(join(outDir, "report.md"), "utf8")).toContain("Route anbieter-b (fest, ohne Fallback)");
+    const pub = JSON.parse(await readFile(join(outDir, "publication.json"), "utf8"));
+    expect(pub.warnings.join(" ")).not.toContain("Kandidatenroute nicht festgelegt");
+  });
+
+  it("unbekannter Anbieter in provider_order: kein Start, kein Request", async () => {
+    await withOrder("gibt-es-nicht");
+    fake.endpoints.set(MODEL, [{ tag: "anbieter-a", pricing: { prompt: "0.0000001", completion: "0.0000004" } }]);
+    expect(await runEval(argv("--task", "A1"), deps())).toBe(3);
+    expect(errs.join("\n")).toMatch(/nicht gestartet: .*Anbieter „gibt-es-nicht“ nicht unter den Endpunkten/);
+    expect(fake.completionCount).toBe(0);
+  });
+
+  it("ohne provider_order: Warnung im Bericht", async () => {
+    const calling = new ProxyCallingAdapter();
+    fake.enqueue({ kind: "json", id: "g-frei", usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+    fake.generations.set("g-frei", { id: "g-frei" });
+    expect(await runEval(argv("--task", "A1"), deps({ adapters: { ...adapters, n8n: calling } }))).toBe(0);
+    const outDir = JSON.parse(out.at(-1)!).out_dir as string;
+    const pub = JSON.parse(await readFile(join(outDir, "publication.json"), "utf8"));
+    expect(pub.warnings).toContain("Kandidatenroute nicht festgelegt: OpenRouter wählt den Anbieter, Preis aus /models");
+  });
+});
+
 describe("Reasoning-Deckel je Route über eval (Befund C.6)", () => {
   it("Route ohne Token-Budget laut /models: Kandidat bekommt eine Stufe, das Manifest hält es fest", async () => {
     fake.models = [{ id: MODEL, context_length: 200_000, pricing: { prompt: "0.0000001", completion: "0.0000004" }, reasoning: { supported_efforts: ["high", "medium", "low"], default_effort: "high" } }];

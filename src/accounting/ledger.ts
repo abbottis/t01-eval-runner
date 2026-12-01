@@ -66,6 +66,8 @@ export interface ReserveInput {
   ref_input_tokens?: number;
   /** Für diesen Request verwendeter Tokenizer-Faktor. */
   tokenizer_factor?: number;
+  /** Verlauf im Request (Abnahmetest 37): Assistant-Nachrichten und davon solche mit `reasoning_details`. */
+  history?: { assistant: number; with_reasoning_details: number };
 }
 
 export interface RequestRow {
@@ -96,6 +98,14 @@ export interface RequestRow {
   ref_input_tokens: number | null;
   /** Verwendeter Tokenizer-Faktor; null in Kostenbüchern vor dieser Spalte. */
   tokenizer_factor: number | null;
+  /** Assistant-Nachrichten im gesendeten Verlauf (Abnahmetest 37); null in älteren Kostenbüchern. */
+  history_assistant: number | null;
+  /** Davon mit nicht leerem `reasoning_details`; null in älteren Kostenbüchern. */
+  history_reasoning_details: number | null;
+  /** Antwort enthielt `reasoning_details` (1/0); null, solange keine Antwort ausgewertet wurde. */
+  response_reasoning_details: number | null;
+  /** Anbieter laut Antwort (`provider`), Beleg für die feste Route; null, wenn die Antwort keinen nennt. */
+  upstream_provider: string | null;
   started_ms: number;
   finished_ms: number | null;
 }
@@ -176,6 +186,10 @@ CREATE TABLE IF NOT EXISTS requests (
   dropped_params TEXT,
   ref_input_tokens INTEGER,
   tokenizer_factor REAL,
+  history_assistant INTEGER,
+  history_reasoning_details INTEGER,
+  response_reasoning_details INTEGER,
+  upstream_provider TEXT,
   started_ms INTEGER NOT NULL,
   finished_ms INTEGER
 );
@@ -201,6 +215,10 @@ export class Ledger {
     const reqCols = new Set((this.db.prepare("PRAGMA table_info(requests)").all() as Array<{ name: string }>).map((c) => c.name));
     if (!reqCols.has("ref_input_tokens")) this.db.exec("ALTER TABLE requests ADD COLUMN ref_input_tokens INTEGER");
     if (!reqCols.has("tokenizer_factor")) this.db.exec("ALTER TABLE requests ADD COLUMN tokenizer_factor REAL");
+    // Kostenbücher vor Verlaufs- und Anbieterspalten (bis 2411dd4)
+    for (const [col, type] of [["history_assistant", "INTEGER"], ["history_reasoning_details", "INTEGER"], ["response_reasoning_details", "INTEGER"], ["upstream_provider", "TEXT"]] as const) {
+      if (!reqCols.has(col)) this.db.exec(`ALTER TABLE requests ADD COLUMN ${col} ${type}`);
+    }
   }
 
   close(): void {
@@ -317,8 +335,9 @@ export class Ledger {
       this.db
         .prepare(
           `INSERT INTO requests (request_id, experiment_id, run_id, trial_id, task_id, stage_id, role, model, status,
-             est_input_tokens, max_output_tokens, reserved_nano, dropped_params, ref_input_tokens, tokenizer_factor, started_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?)`,
+             est_input_tokens, max_output_tokens, reserved_nano, dropped_params, ref_input_tokens, tokenizer_factor,
+             history_assistant, history_reasoning_details, started_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           request_id,
@@ -335,6 +354,8 @@ export class Ledger {
           r.dropped_params?.length ? JSON.stringify(r.dropped_params) : null,
           r.ref_input_tokens ?? null,
           r.tokenizer_factor ?? null,
+          r.history?.assistant ?? null,
+          r.history?.with_reasoning_details ?? null,
           r.now_ms,
         );
       return { ok: true, request_id } as const;
@@ -399,6 +420,16 @@ export class Ledger {
   }
 
   /** Request ohne Usage: Reservierung bleibt bestehen, bis eine Schlussabrechnung vorliegt. */
+  /**
+   * Antwortmerkmale ohne Inhalt (Abnahmetest 37, feste Route): ob die Antwort `reasoning_details` trug und welcher
+   * Anbieter sie geliefert hat. Unabhängig von der Abrechnung, auch für offene Requests.
+   */
+  noteResponse(requestId: string, r: { reasoning_details: boolean | null; provider: string | null }): void {
+    this.db
+      .prepare("UPDATE requests SET response_reasoning_details = ?, upstream_provider = COALESCE(?, upstream_provider) WHERE request_id = ?")
+      .run(r.reasoning_details === null ? null : r.reasoning_details ? 1 : 0, r.provider, requestId);
+  }
+
   markPending(requestId: string, p: { generation_id: string | null; error: string; now_ms: number }): void {
     this.tx(() => {
       if (p.generation_id) this.assertGenerationFree(p.generation_id, requestId);

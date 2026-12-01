@@ -13,6 +13,8 @@ model:
   thinking: standard                    # standard | off; Non-Thinking ist ein eigenes Profil
   # thinking_effort: medium             # nur wenn die Route einen expliziten Effort braucht
   tokenizer_factor: null                # null = vorläufig 1,5; nach Kalibrierung >= 1,25
+  # provider_order: [anbieter]          # feste Route ohne Fallback, Tag aus /models/<id>/endpoints (z. B. deepseek);
+  #                                     # Preis dann aus diesem Endpunkt. Ohne Angabe wählt OpenRouter frei.
 
 experiment:
   suite: core-budget-v0.1

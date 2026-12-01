@@ -24,6 +24,8 @@ export interface RunManifest {
   preset?: string;
   /** Thinking-Vorgabe des Profils (Konzept 3.4); fehlt in Läufen vor C.5 */
   thinking?: { mode: string; effort?: string };
+  /** Providerroute des Kandidaten (Konzept 3.1): feste Reihenfolge ohne Fallback oder null = frei; fehlt in Läufen bis 2411dd4 */
+  route?: { provider_order: string[] | null };
   /** Wie verbindlich der Reasoning-Deckel auf der Kandidatenroute war (Befund C.6); fehlt in Läufen vor f0dac66+1 */
   reasoning_cap?: { control: "budget" | "effort" | "unknown" | "off" };
   /** Tokenizer-Faktoren des Laufs (Konzept 7.4): Kandidat aus dem Profil, Judges aus der Runner-Tabelle; fehlt in Läufen bis 55a5075 */
@@ -199,6 +201,7 @@ const CSV_COLUMNS: (keyof RequestRow)[] = [
   "est_input_tokens", "max_output_tokens", "reserved_nano", "generation_id", "input_tokens", "output_tokens",
   "reasoning_tokens", "cached_input_tokens", "cost_nano", "cost_source", "input_underestimated", "error", "started_ms", "finished_ms",
   "ref_input_tokens", "tokenizer_factor",
+  "history_assistant", "history_reasoning_details", "response_reasoning_details", "upstream_provider",
 ];
 
 function csvCell(v: unknown): string {
@@ -225,7 +228,7 @@ export function renderMarkdown(data: ReportData): string {
   out.push(`- Runner: ${m.runner_version} (${m.runner_commit})`);
   const prov = m.suite.provenance.mode === "locked" ? `Release ${m.suite.provenance.release}, Commit ${m.suite.provenance.commit}` : "UNVERÖFFENTLICHTER Entwicklungsstand";
   out.push(`- Suite: ${m.suite.suite_id} ${m.suite.suite_version}, ${prov}, Paket ${m.suite.package_sha256}`);
-  out.push(`- Profil: ${m.profile_id}, Modell ${m.model}`);
+  out.push(`- Profil: ${m.profile_id}, Modell ${m.model}${m.route ? `, Route ${routeText(m.route)}` : ""}`);
   out.push(`- Tarif: ${m.price.input} / ${m.price.output} USD ${m.price.unit === "per_token" ? "pro Token" : "pro Million"} (Quelle: ${m.price.source}, ${m.price.retrieved_at})`);
   out.push(`- Kurs: 1 USD = ${m.fx.eur_per_usd} EUR (Quelle: ${m.fx.source}, ${m.fx.retrieved_at})`, "");
   out.push("## Budget (Betreiber)", "");
@@ -262,4 +265,9 @@ export async function writeReport(dir: string, data: ReportData): Promise<string
   ];
   for (const [name, content] of files) await writeFile(join(dir, name), content);
   return files.map(([n]) => join(dir, n));
+}
+
+/** Kandidatenroute für Bericht und Methodik. */
+export function routeText(route: { provider_order: string[] | null }): string {
+  return route.provider_order ? `${route.provider_order.join(", ")} (fest, ohne Fallback)` : "frei (OpenRouter wählt den Anbieter)";
 }

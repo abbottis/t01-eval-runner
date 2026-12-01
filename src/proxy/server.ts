@@ -64,7 +64,8 @@ export class ModelProxy {
   /**
    * Lokale Zugangsdaten für genau einen registrierten Trial (Konzept 2.1: Bindung an Trial und Rolle).
    * `reasoningShare`: Reasoning-Deckel der Aufgabe (SPEC, Punkt 12); ohne Angabe kein Deckel.
-   * `price`, `thinking`, `providerOrder`: eigene Vorgaben eines Judges (Etappe C.1); sonst gelten die des Kandidaten.
+   * `price`, `thinking`: eigene Vorgaben eines Judges (Etappe C.1); sonst gelten die des Kandidaten.
+   * `providerOrder`: feste Route ohne Fallback (Judge aus dem Manifest, Kandidat aus dem Profil).
    */
   issueCredential(trialId: string, opts: CredentialOptions = {}): string {
     if (!this.opts.ledger.getTrial(trialId)) throw new Error(`Trial ${trialId} ist nicht registriert`);
@@ -122,7 +123,7 @@ export class ModelProxy {
     const { body, dropped, requestedMaxTokens } = filterChatBody(parsed);
     const thinking = cred.thinking ?? this.opts.thinking ?? { mode: "standard" as const };
     const price = cred.price ?? this.opts.price;
-    applyThinking(body, parsed, thinking, dropped);
+    applyThinking(body, parsed, thinking, dropped, cred.reasoningRoute);
     const stream = body.stream === true;
 
     // max_tokens durchsetzen: höchstens der verbleibende Outputrahmen des Trials (Konzept 7.4 Punkt 3)
@@ -149,6 +150,7 @@ export class ModelProxy {
       dropped_params: dropped,
       ref_input_tokens: refInput,
       tokenizer_factor: tokenizerFactor,
+      history: reasoningHistory(body),
     });
     if (!reservation.ok) {
       const status = reservation.code.startsWith("budget") ? 402 : STOP_STATUS;
@@ -161,7 +163,7 @@ export class ModelProxy {
       ...body,
       model: trial.model,
       max_tokens: maxTokens,
-      // Feste Judge-Route ohne Fallback (Konzept 6.1); Kandidaten setzen keine Route
+      // Feste Route ohne Fallback (Konzept 3.1, 6.1): Judges aus dem Manifest, Kandidaten aus dem Profil
       ...(cred.providerOrder ? { provider: { order: cred.providerOrder, allow_fallbacks: false } } : {}),
       ...(stream ? { stream_options: { ...(body.stream_options as object | undefined), include_usage: true } } : {}),
       usage: { include: true },
@@ -207,6 +209,10 @@ export class ModelProxy {
       /* Antwort ohne JSON: wie fehlende Usage behandeln */
     }
     const generationId = typeof json?.id === "string" ? json.id : null;
+    if (upstream.ok && json) {
+      const details = json.choices?.[0]?.message?.reasoning_details;
+      this.opts.ledger.noteResponse(requestId, { reasoning_details: Array.isArray(details) && details.length > 0, provider: typeof json.provider === "string" ? json.provider : null });
+    }
     if (PROVIDER_ACCESS_STATUSES.includes(upstream.status)) {
       // Schlüssel abgelaufen, Guthaben leer, Zugang gesperrt: kein Modellversagen, Lauf abbrechen
       const raw = json?.error?.message ?? json?.error ?? text;
@@ -229,6 +235,8 @@ export class ModelProxy {
     let lastUsage: unknown = null;
     let sawDone = false;
     let error: string | null = null;
+    let sawDetails = false;
+    let provider: string | null = null;
 
     const consumeLine = (line: string) => {
       if (!line.startsWith("data:")) return; // SSE-Kommentare wie ": OPENROUTER PROCESSING"
@@ -241,6 +249,9 @@ export class ModelProxy {
         const chunk = JSON.parse(data);
         if (typeof chunk.id === "string") generationId ??= chunk.id;
         if (chunk.usage) lastUsage = chunk.usage;
+        if (typeof chunk.provider === "string") provider ??= chunk.provider;
+        const details = chunk.choices?.[0]?.delta?.reasoning_details;
+        if (Array.isArray(details) && details.length > 0) sawDetails = true;
         if (chunk.error) error = `Streamfehler: ${JSON.stringify(chunk.error)}`;
       } catch {
         /* unvollständige oder fremde Zeile: weiterleiten, nicht auswerten */
@@ -263,6 +274,7 @@ export class ModelProxy {
     }
     res.end();
     if (!sawDone && !error) error = "Stream ohne Abschluss beendet";
+    if (upstream.ok) this.opts.ledger.noteResponse(requestId, { reasoning_details: sawDetails, provider });
     this.book(requestId, generationId, lastUsage, lastUsage ? null : error, price);
   }
 
@@ -288,6 +300,16 @@ export class ModelProxy {
       this.opts.ledger.markPending(requestId, { generation_id: null, error: e.message, now_ms: this.now() });
     }
   }
+}
+
+/**
+ * Abnahmetest 37: zählt im gesendeten Verlauf die Assistant-Nachrichten und davon jene mit nicht leerem
+ * `reasoning_details` (ohne Inhalt zu speichern). Gibt es keine Assistant-Nachricht, bleibt es bei 0/0.
+ */
+export function reasoningHistory(body: Record<string, unknown>): { assistant: number; with_reasoning_details: number } {
+  const messages = Array.isArray(body.messages) ? (body.messages as Array<Record<string, unknown>>) : [];
+  const assistant = messages.filter((m) => m && m.role === "assistant");
+  return { assistant: assistant.length, with_reasoning_details: assistant.filter((m) => Array.isArray(m.reasoning_details) && m.reasoning_details.length > 0).length };
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
