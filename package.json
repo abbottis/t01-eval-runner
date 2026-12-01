@@ -1,6 +1,6 @@
 {
   "name": "t01-eval-runner",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "Ausführungssoftware für T01 Praxis-Eval: CLI, Proxy, Kostenkontrolle, Provideradapter, Berichte",
   "type": "module",
