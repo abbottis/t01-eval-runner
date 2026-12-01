@@ -314,6 +314,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     const token = proxy.issueCredential(trialId, {
       reasoningShare: task.limits.max_reasoning_share ?? DEFAULT_REASONING_SHARE,
       ...(opts.reasoningRoute ? { reasoningRoute: opts.reasoningRoute } : {}),
+      ...(profile.model.provider_order ? { providerOrder: profile.model.provider_order } : {}),
     });
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(new Error("Trial-Deadline erreicht")), Math.max(0, deadlineMs - now()));
@@ -421,6 +422,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         model: profile.model.id,
         preset: profile.experiment.preset,
         thinking: { mode: profile.model.thinking, ...(profile.model.thinking_effort ? { effort: profile.model.thinking_effort } : {}) },
+        route: { provider_order: profile.model.provider_order ?? null },
         reasoning_cap: { control: profile.model.thinking === "off" ? "off" : (opts.reasoningRoute?.control ?? "unknown") },
         tokenizer: {
           candidate: { model: profile.model.id, factor: opts.profile.tokenizerFactor, provisional: opts.profile.tokenizerFactorProvisional },

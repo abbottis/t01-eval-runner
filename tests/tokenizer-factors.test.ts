@@ -28,7 +28,8 @@ function row(over: Partial<RequestRow>): RequestRow {
     request_id: "r", experiment_id: "e", run_id: "run", trial_id: "t", task_id: "A1", stage_id: null, role: "candidate", model: "m/a",
     status: "settled", est_input_tokens: 150, max_output_tokens: 10, reserved_nano: 1, generation_id: "g", input_tokens: 120, output_tokens: 2,
     reasoning_tokens: null, cached_input_tokens: null, cost_nano: 1, cost_source: "measured", input_underestimated: 0, reconcile_attempts: 0,
-    error: null, dropped_params: null, ref_input_tokens: 100, tokenizer_factor: 1.5, started_ms: 0, finished_ms: 1, ...over,
+    error: null, dropped_params: null, ref_input_tokens: 100, tokenizer_factor: 1.5, history_assistant: null, history_reasoning_details: null,
+    response_reasoning_details: null, upstream_provider: null, started_ms: 0, finished_ms: 1, ...over,
   };
 }
 

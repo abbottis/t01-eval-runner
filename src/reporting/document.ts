@@ -2,7 +2,7 @@ import type { ChartDef } from "./charts.ts";
 import { deNumber, dePoints } from "./charts.ts";
 import { AREAS, type AreaSummary, type ResultDataset, type ResultRow } from "./dataset.ts";
 import { FONT_FAMILY, type LoadedFont } from "./fonts.ts";
-import { renderMarkdown, type ReportData } from "./report.ts";
+import { renderMarkdown, type ReportData, routeText } from "./report.ts";
 import type { ReviewList } from "./review.ts";
 
 /**
@@ -135,7 +135,7 @@ function methodItems(d: DocumentInput): MethodItem[] {
     { label: "Experiment / Lauf", value: `${d.experimentId} / ${d.runId}` },
     { label: "Suite", value: suite },
     { label: "Runner", value: `${m.runner_version} (${m.runner_commit})` },
-    { label: "Profil", value: `${m.profile_id}, Modell ${m.model}, Zugang OpenRouter, Thinking ${thinking}` },
+    { label: "Profil", value: `${m.profile_id}, Modell ${m.model}, Zugang OpenRouter${m.route ? `, Route ${routeText(m.route)}` : ""}, Thinking ${thinking}` },
     { label: "Reasoning-Deckel", value: reasoningCapText(m.reasoning_cap?.control) },
     { label: "Bewertung", value: `technische Kriterien deterministisch; semantische Kriterien: ${judges}. Der Mittelwert ist ein Rubrikwert, keine statistisch bestätigte Wahrheit.` },
     { label: "Trials", value: `geplant ${d.coverage.planned}, gestartet ${d.coverage.started}, abgeschlossen bewertet ${d.coverage.completed}, bestanden ${d.coverage.passed}, offene Bestehensurteile ${open}` },

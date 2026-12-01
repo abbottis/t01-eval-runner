@@ -13,7 +13,7 @@ import { PI_IMAGES, PiAdapter } from "../pi/adapter.ts";
 import { loadProfile } from "../profile/load.ts";
 import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
 import { keyBlocker } from "../provider/openrouter-key.ts";
-import { fetchModelEntry, reasoningRoute, routePriceFromEntry, thinkingOffBlocker } from "../provider/openrouter-models.ts";
+import { fetchEndpoints, fetchModelEntry, reasoningRoute, routePriceForProviders, routePriceFromEntry, thinkingOffBlocker } from "../provider/openrouter-models.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
 import { readProviderKey } from "./read-provider-key.ts";
 import { runnerState } from "./runner-state.ts";
@@ -109,7 +109,17 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
     err(`Modell ${profile.profile.model.id} nicht in ${baseUrl}/models gefunden`);
     return 2;
   }
-  const price = routePriceFromEntry(entry, `${baseUrl}/models`, new Date().toISOString());
+  // Feste Route: Preis des genannten Endpunkts (höchster Wert, falls mehrere), sonst modellweit aus /models
+  const order = profile.profile.model.provider_order;
+  let price: ReturnType<typeof routePriceFromEntry>;
+  try {
+    price = order
+      ? routePriceForProviders(entry.id, await fetchEndpoints(baseUrl, entry.id), order, `${baseUrl}/models/${entry.id}/endpoints (${order.join(", ")})`, new Date().toISOString())
+      : routePriceFromEntry(entry, `${baseUrl}/models`, new Date().toISOString());
+  } catch (e) {
+    err(`nicht gestartet: ${(e as Error).message}`);
+    return 3;
+  }
   // SPEC 12a: Non-Thinking nur, wenn die Route es erlaubt; Prüfung vor jedem Kandidatenrequest
   const offBlocker = thinkingOffBlocker(entry, profile.profile.model.thinking);
   if (offBlocker) {

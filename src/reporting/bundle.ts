@@ -179,6 +179,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     ...(result.stop_reason ? [`Lauf gestoppt: ${result.stop_reason}`] : []),
     ...(pending ? [`${pending} Bestehensentscheidung(en) offen`] : []),
     ...(openCost ? ["Abrechnung teilweise offen, Kosten vorläufig"] : []),
+    ...(m.route && m.route.provider_order === null ? ["Kandidatenroute nicht festgelegt: OpenRouter wählt den Anbieter, Preis aus /models"] : []),
     ...(m.reasoning_cap && (m.reasoning_cap.control === "effort" || m.reasoning_cap.control === "unknown") ? [`Reasoning-Deckel nicht verbindlich: ${reasoningCapText(m.reasoning_cap.control)}`] : []),
     ...(exhausted.length ? [`${exhausted.reduce((a, r) => a + r.reasoning_exhausted, 0)} Kandidatenantwort(en) bestanden nur aus Reasoning und wurden abgeschnitten (${[...new Set(exhausted.map((r) => r.task_id))].join(", ")})`] : []),
     ...(renderError ? [`Grafiken nicht erzeugt: ${renderError}`] : []),

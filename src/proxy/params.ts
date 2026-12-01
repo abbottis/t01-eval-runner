@@ -111,12 +111,18 @@ export function applyReasoningCap(
   notes.push(effort !== undefined ? `reasoning.effort→reasoning.max_tokens=${cap} (Deckel)` : `reasoning.max_tokens=${cap} (Deckel)`);
 }
 
-export function applyThinking(body: Record<string, unknown>, input: Record<string, unknown>, policy: ThinkingPolicy, notes: string[]): void {
+export function applyThinking(body: Record<string, unknown>, input: Record<string, unknown>, policy: ThinkingPolicy, notes: string[], route?: ReasoningRoute): void {
   const clientEffort = typeof input.reasoning_effort === "string" ? input.reasoning_effort : undefined;
   if (policy.mode === "off") {
     if ("reasoning" in body) {
       delete body.reasoning;
       notes.push("reasoning (thinking off)");
+    }
+    // Abschaltung ausdrücklich senden, wo die Route die Stufe `none` anbietet (SPEC 12, R2): Weglassen allein lässt
+    // Routen mit default_enabled weiter denken.
+    if (route?.supported_efforts?.includes("none")) {
+      body.reasoning = { effort: "none" };
+      notes.push("reasoning.effort=none (thinking off)");
     }
     return;
   }

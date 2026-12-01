@@ -16,12 +16,13 @@ export type Usage = {
 };
 
 export type Scenario =
-  | { kind: "json"; id: string; usage: Usage | null; content?: string }
+  /** provider: Anbieterfeld der Antwort; reasoningDetails: `reasoning_details` der Nachricht bzw. des ersten Deltas. */
+  | { kind: "json"; id: string; usage: Usage | null; content?: string; provider?: string; reasoningDetails?: unknown[] }
   /**
    * usageSnapshots > 1 simuliert mehrfach gesendete Usage; der letzte Wert gilt.
    * toolCalls: Tool-Aufrufe im OpenAI-Streamformat (für Pi); dann finish_reason "tool_calls".
    */
-  | { kind: "stream"; id: string; usage: Usage | null; usageSnapshots?: number; content?: string[]; toolCalls?: ToolCall[] }
+  | { kind: "stream"; id: string; usage: Usage | null; usageSnapshots?: number; content?: string[]; toolCalls?: ToolCall[]; provider?: string; reasoningDetails?: unknown[] }
   /** Bricht die Verbindung nach dem ersten Chunk ab, ohne Usage. */
   | { kind: "stream_abort"; id: string }
   | { kind: "error"; status: number; body: unknown };
@@ -47,6 +48,8 @@ export class FakeOpenRouter {
   readonly generations = new Map<string, unknown>();
   /** Einträge für GET /models (Modellkatalog); null = Endpoint nicht simuliert. */
   models: unknown[] | null = null;
+  /** Antworten für /models/<id>/endpoints je Modell-ID. */
+  readonly endpoints = new Map<string, unknown[]>();
   /** Antwort für GET /key (Schlüsselprüfung beim Start); Standard: gültiger Schlüssel ohne eigenes Limit. */
   key: { status: number; body: unknown } = { status: 200, body: { data: { label: "test", limit: null, limit_remaining: null } } };
   private server: Server | null = null;
@@ -93,6 +96,10 @@ export class FakeOpenRouter {
       return void res.writeHead(this.key.status, { "content-type": "application/json" }).end(JSON.stringify(this.key.body));
     }
 
+    const ep = /\/models\/(.+)\/endpoints$/.exec(url.pathname);
+    if (ep && this.endpoints.has(ep[1]!)) {
+      return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: { endpoints: this.endpoints.get(ep[1]!) } }));
+    }
     if (url.pathname.endsWith("/models") && this.models) {
       return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: this.models }));
     }
@@ -106,7 +113,8 @@ export class FakeOpenRouter {
         res.end(
           JSON.stringify({
             id: s.id,
-            choices: [{ index: 0, message: { role: "assistant", content: s.content ?? "ok" }, finish_reason: "stop" }],
+            ...(s.provider ? { provider: s.provider } : {}),
+            choices: [{ index: 0, message: { role: "assistant", content: s.content ?? "ok", ...(s.reasoningDetails ? { reasoning_details: s.reasoningDetails } : {}) }, finish_reason: "stop" }],
             ...(s.usage ? { usage: s.usage } : {}),
           }),
         );
@@ -114,8 +122,9 @@ export class FakeOpenRouter {
       case "stream": {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write(": OPENROUTER PROCESSING\n\n");
+        if (s.reasoningDetails) res.write(`data: ${JSON.stringify({ id: s.id, ...(s.provider ? { provider: s.provider } : {}), choices: [{ index: 0, delta: { reasoning_details: s.reasoningDetails } }] })}\n\n`);
         for (const part of s.content ?? (s.toolCalls ? [] : ["Hal", "lo"])) {
-          res.write(`data: ${JSON.stringify({ id: s.id, choices: [{ index: 0, delta: { content: part } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ id: s.id, ...(s.provider ? { provider: s.provider } : {}), choices: [{ index: 0, delta: { content: part } }] })}\n\n`);
         }
         (s.toolCalls ?? []).forEach((tc, index) => {
           const delta = { tool_calls: [{ index, id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }] };
