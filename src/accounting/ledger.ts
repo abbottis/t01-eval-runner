@@ -448,7 +448,7 @@ export class Ledger {
    * abgeschlossen (Quelle `rejected`), statt als unbekannte Kosten offen zu bleiben. Mit Generation-ID bleibt
    * der Request offen wie jeder andere ohne Usage.
    */
-  rejectByProvider(requestId: string, p: { status: number; message: string; generation_id: string | null; now_ms: number }): void {
+  rejectByProvider(requestId: string, p: { status: number; message: string; generation_id: string | null; now_ms: number; kind?: "access" | "route" }): void {
     this.tx(() => {
       const row = this.getRequest(requestId);
       if (!row || row.status === "settled") return;
@@ -472,7 +472,12 @@ export class Ledger {
           `UPDATE experiments SET halted_kind = CASE WHEN halted_reason IS NULL THEN 'provider' ELSE halted_kind END,
              halted_reason = COALESCE(halted_reason, ?) WHERE experiment_id = ?`,
         )
-        .run(`Provider lehnt Zugang ab (${error}); Schlüssel und Guthaben prüfen`, row.experiment_id);
+        .run(
+          p.kind === "route"
+            ? `Kein Endpunkt auf der Route (${error}); provider_order und Kontoeinstellungen bei OpenRouter prüfen`
+            : `Provider lehnt Zugang ab (${error}); Schlüssel und Guthaben prüfen`,
+          row.experiment_id,
+        );
     });
   }
 
