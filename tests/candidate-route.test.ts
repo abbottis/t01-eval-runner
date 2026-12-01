@@ -2,7 +2,7 @@
 // Verlaufszählung für Abnahmetest 37 (R3). Alle Antworten simuliert.
 import { afterEach, describe, expect, it } from "vitest";
 import { Profile } from "../contracts/index.ts";
-import { type OpenRouterModelEntry, routePriceFromEntry, thinkingOffBlocker } from "../src/provider/openrouter-models.ts";
+import { type OpenRouterModelEntry, routePriceForProviders, routePriceFromEntry, thinkingOffBlocker } from "../src/provider/openrouter-models.ts";
 import { reasoningHistory } from "../src/proxy/server.ts";
 import { createHarness, type Harness, MSG } from "./fakes/harness.ts";
 import { parse } from "yaml";
@@ -150,5 +150,20 @@ describe("Routing-404, Fehlertext, Preisstaffeln", () => {
     );
     expect(price).toMatchObject({ input: 0.0000003, output: 0.0000012, cache_read: 0.000000006 });
     expect(routePriceFromEntry({ id: "x/y", pricing: { prompt: "0.000001", completion: "0.000002" } }, "t", "2026-12-01T00:00:00Z")).toMatchObject({ input: 0.000001, output: 0.000002 });
+  });
+
+  // Befund Screen 2026-12-01: Sol-Staffel ab 272k Prompt-Tokens ließ die Judge-Startregel 2,76 statt 1,88 EUR rechnen
+  it("Preis: Staffel nach Promptgröße zählt nur, wenn ein Request sie erreichen kann; Zeitstaffel immer", () => {
+    const pricing = {
+      prompt: "0.000002", completion: "0.00001", input_cache_write: "0.0000025",
+      overrides: [{ min_prompt_tokens: 272000, prompt: "0.000004", completion: "0.000015", input_cache_write: "0.000005" }],
+    };
+    expect(routePriceFromEntry({ id: "x/y", pricing }, "t", "2026-12-01T00:00:00Z", 20000)).toMatchObject({ input: 0.000002, output: 0.00001, cache_write: 0.0000025 });
+    expect(routePriceFromEntry({ id: "x/y", pricing }, "t", "2026-12-01T00:00:00Z", 272000)).toMatchObject({ input: 0.000004, output: 0.000015 });
+    expect(routePriceFromEntry({ id: "x/y", pricing }, "t", "2026-12-01T00:00:00Z")).toMatchObject({ input: 0.000004 });
+    const timed = { prompt: "0.00000015", completion: "0.0000006", overrides: [{ utc_days: ["monday"], prompt: "0.0000003", completion: "0.0000012" }] };
+    expect(routePriceFromEntry({ id: "x/y", pricing: timed }, "t", "2026-12-01T00:00:00Z", 1000)).toMatchObject({ input: 0.0000003, output: 0.0000012 });
+    const endpoints = [{ tag: "openai", pricing }, { tag: "openai/fast", pricing: { prompt: "0.000004", completion: "0.00002" } }];
+    expect(routePriceForProviders("x/y", endpoints, ["openai"], "t", "2026-12-01T00:00:00Z", 20000)).toMatchObject({ input: 0.000002, output: 0.00001 });
   });
 });

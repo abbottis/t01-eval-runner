@@ -8,4 +8,11 @@ Die Testsuite (Aufgaben, Quellen, Rubriken, Referenzen) liegt getrennt in `t01-p
 - Entwicklung: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - Beispielprofil: [`config/candidate-example.yaml`](config/candidate-example.yaml)
 
-**Stand:** Etappe A, Schritt 2. Proxy, Budgetwächter und Kostenbuch sind gegen einen simulierten OpenRouter getestet. Es gab noch keinen echten Modellaufruf und es gibt keine Messwerte.
+**Stand:** Etappe D (erster veröffentlichter Screen). Alle sieben Aufgaben laufen mit echten Modellen über OpenRouter; Abnahmestand je Test in [`SPEC.md`](SPEC.md).
+
+## Kompatibilität (Konzept 12.4)
+
+| Runner | Suite | Lockfile (package_sha256) | Geprüft |
+|---|---|---|---|
+| v0.1.1 | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | `check:runner` der Suite und Laden im Lock-Modus gegen den `git archive`-Export des Suite-Tags |
+| v0.1.0 (9b31c30) | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | wie oben; Startregel rechnete Judge-Preisstaffeln zu hoch (behoben in v0.1.1) |

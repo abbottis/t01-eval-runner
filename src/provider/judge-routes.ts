@@ -20,8 +20,8 @@ export async function resolveJudgeRoutes(baseUrl: string, pair: JudgePair | unde
       const off = thinkingOffBlocker(entry, j.thinking);
       if (off) blockers.push(`Judge ${j.judge_id}: ${off}`);
       prices[j.judge_id] = j.provider_order
-        ? routePriceForProviders(j.model, await fetchEndpoints(baseUrl, j.model, fetchImpl), j.provider_order, `${baseUrl}/models/${j.model}/endpoints (${j.provider_order.join(", ")})`, at)
-        : routePriceFromEntry(entry, `${baseUrl}/models`, at);
+        ? routePriceForProviders(j.model, await fetchEndpoints(baseUrl, j.model, fetchImpl), j.provider_order, `${baseUrl}/models/${j.model}/endpoints (${j.provider_order.join(", ")})`, at, j.limits.max_input_tokens)
+        : routePriceFromEntry(entry, `${baseUrl}/models`, at, j.limits.max_input_tokens);
     } catch (e) {
       blockers.push(`Judge ${j.judge_id}: ${(e as Error).message}`);
     }
