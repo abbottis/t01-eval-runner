@@ -277,6 +277,19 @@ describe("Provider lehnt den Zugang ab (Befund qwen-Screen 2026-11-25)", () => {
     });
   }
 
+  it("HTTP 404 ohne Endpunkt auf der Route (Pilot 1, 2026-12-01): infra_error, globaler Stopp, keine Bewertung", async () => {
+    const calling = new ProxyCallingAdapter();
+    fake.enqueue({ kind: "error", status: 404, body: { error: { code: 404, message: "No endpoints found for x. Filter by Guardrails removed deepseek (Paid model training violation (account settings))" } } });
+    expect(await runEval(argv(), deps({ adapters: { ...adapters, n8n: calling } }))).toBe(0);
+    expect(allTasks()).toEqual([]);
+    expect(fake.completionCount).toBe(1);
+    const summary = JSON.parse(out.at(-1)!);
+    expect(summary.stop_reason).toContain("Kein Endpunkt auf der Route (HTTP 404");
+    const results = JSON.parse(await readFile(join(summary.out_dir, "results.json"), "utf8"));
+    expect(results.trials[0]).toMatchObject({ task_id: "A1", status: "infra_error", grade: null });
+    expect(results.trials.slice(1).map((t: { status: string }) => t.status)).toEqual(Array(6).fill("not_run"));
+  });
+
   it("Provider-Fehler ohne Zugangsbezug (HTTP 500) stoppt das Experiment nicht", async () => {
     const calling = new ProxyCallingAdapter();
     fake.enqueue({ kind: "error", status: 500, body: { error: { message: "boom" } } });

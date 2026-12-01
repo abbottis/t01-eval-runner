@@ -2,7 +2,7 @@
 // Verlaufszählung für Abnahmetest 37 (R3). Alle Antworten simuliert.
 import { afterEach, describe, expect, it } from "vitest";
 import { Profile } from "../contracts/index.ts";
-import { type OpenRouterModelEntry, thinkingOffBlocker } from "../src/provider/openrouter-models.ts";
+import { type OpenRouterModelEntry, routePriceFromEntry, thinkingOffBlocker } from "../src/provider/openrouter-models.ts";
 import { reasoningHistory } from "../src/proxy/server.ts";
 import { createHarness, type Harness, MSG } from "./fakes/harness.ts";
 import { parse } from "yaml";
@@ -106,5 +106,49 @@ describe("R3 Verlaufszählung für Abnahmetest 37", () => {
     expect(a).toMatchObject({ history_assistant: 0, history_reasoning_details: 0, response_reasoning_details: 1 });
     expect(b).toMatchObject({ history_assistant: 1, history_reasoning_details: 1, response_reasoning_details: 0 });
     expect(JSON.stringify([a, b])).not.toContain("geheim");
+  });
+});
+
+// Befund Pilot 1 (2026-12-01): Konto-Guardrail sperrte den einzigen Endpunkt der festen Route, OpenRouter antwortete 404
+describe("Routing-404, Fehlertext, Preisstaffeln", () => {
+  const NO_ENDPOINTS = { error: { code: 404, message: "No endpoints found for x/y. Every candidate endpoint was removed during routing: Filter by Guardrails removed deepseek (Paid model training violation (account settings))" } };
+
+  it("404 ohne Endpunkt stoppt das Experiment als Provider-Ablehnung mit Hinweis auf die Route, Kosten 0", async () => {
+    h = await createHarness();
+    const token = h.addTrial({ providerOrder: ["deepseek"] });
+    h.fake.enqueue({ kind: "error", status: 404, body: NO_ENDPOINTS });
+    await h.chat(token, { ...MSG, max_tokens: 20 });
+    const row = h.ledger.listRequests(h.experimentId)[0]!;
+    expect(row).toMatchObject({ status: "settled", cost_nano: 0, cost_source: "rejected" });
+    expect(row.error).toContain("HTTP 404: No endpoints found");
+    const exp = h.ledger.getExperiment(h.experimentId)!;
+    expect(exp.halted_kind).toBe("provider");
+    expect(exp.halted_reason).toMatch(/^Kein Endpunkt auf der Route .*provider_order und Kontoeinstellungen/);
+  });
+
+  it("anderer Fehler: kein Stopp, Fehlertext statt nur Status im Kostenbuch", async () => {
+    h = await createHarness();
+    const token = h.addTrial();
+    h.fake.enqueue({ kind: "error", status: 404, body: { error: { message: "Model not found" } } });
+    await h.chat(token, { ...MSG, max_tokens: 20 });
+    const row = h.ledger.listRequests(h.experimentId)[0]!;
+    expect(row.error).toBe("HTTP 404: Model not found");
+    expect(h.ledger.getExperiment(h.experimentId)!.halted_kind).toBeNull();
+  });
+
+  it("Preis: je Feld der Höchstwert aus Grundpreis und Staffeln", () => {
+    const price = routePriceFromEntry(
+      {
+        id: "x/y",
+        pricing: {
+          prompt: "0.00000015", completion: "0.0000006", input_cache_read: "0.000000003",
+          overrides: [{ utc_days: ["monday"], utc_start: 100, utc_end: 400, prompt: "0.0000003", completion: "0.0000012", input_cache_read: "0.000000006" }, { min_prompt_tokens: 200000, prompt: "0.0000002" }],
+        },
+      },
+      "t",
+      "2026-12-01T00:00:00Z",
+    );
+    expect(price).toMatchObject({ input: 0.0000003, output: 0.0000012, cache_read: 0.000000006 });
+    expect(routePriceFromEntry({ id: "x/y", pricing: { prompt: "0.000001", completion: "0.000002" } }, "t", "2026-12-01T00:00:00Z")).toMatchObject({ input: 0.000001, output: 0.000002 });
   });
 });

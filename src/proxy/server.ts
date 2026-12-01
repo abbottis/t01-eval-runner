@@ -213,14 +213,15 @@ export class ModelProxy {
       const details = json.choices?.[0]?.message?.reasoning_details;
       this.opts.ledger.noteResponse(requestId, { reasoning_details: Array.isArray(details) && details.length > 0, provider: typeof json.provider === "string" ? json.provider : null });
     }
-    if (PROVIDER_ACCESS_STATUSES.includes(upstream.status)) {
-      // Schlüssel abgelaufen, Guthaben leer, Zugang gesperrt: kein Modellversagen, Lauf abbrechen
-      const raw = json?.error?.message ?? json?.error ?? text;
-      const message = (typeof raw === "string" ? raw : JSON.stringify(raw)).split(this.opts.upstream.apiKey).join("[schlüssel]").slice(0, 200);
-      this.opts.ledger.rejectByProvider(requestId, { status: upstream.status, message, generation_id: generationId, now_ms: this.now() });
+    const raw = json?.error?.message ?? json?.error ?? text;
+    const message = upstream.ok ? "" : (typeof raw === "string" ? raw : JSON.stringify(raw)).split(this.opts.upstream.apiKey).join("[schlüssel]").slice(0, ERROR_TEXT_MAX);
+    const routing = isRoutingRejection(upstream.status, message);
+    if (PROVIDER_ACCESS_STATUSES.includes(upstream.status) || routing) {
+      // Schlüssel abgelaufen, Guthaben leer, Zugang gesperrt oder kein Endpunkt auf der Route: kein Modellversagen, Lauf abbrechen
+      this.opts.ledger.rejectByProvider(requestId, { status: upstream.status, message, generation_id: generationId, now_ms: this.now(), kind: routing ? "route" : "access" });
       return;
     }
-    this.book(requestId, generationId, json?.usage, upstream.ok ? null : `HTTP ${upstream.status}`, price);
+    this.book(requestId, generationId, json?.usage, upstream.ok ? null : message ? `HTTP ${upstream.status}: ${message}` : `HTTP ${upstream.status}`, price);
   }
 
   /**
@@ -310,6 +311,17 @@ export function reasoningHistory(body: Record<string, unknown>): { assistant: nu
   const messages = Array.isArray(body.messages) ? (body.messages as Array<Record<string, unknown>>) : [];
   const assistant = messages.filter((m) => m && m.role === "assistant");
   return { assistant: assistant.length, with_reasoning_details: assistant.filter((m) => Array.isArray(m.reasoning_details) && m.reasoning_details.length > 0).length };
+}
+
+/** Höchstlänge des Fehlertexts im Kostenbuch (Schlüssel vorher geschwärzt). */
+export const ERROR_TEXT_MAX = 200;
+
+/**
+ * OpenRouter findet auf der Route keinen Endpunkt (feste Route, Kontoeinstellungen wie Ausschluss von Anbietern mit
+ * Training auf bezahlten Daten, Parameter): Konfigurationsfehler, kein Modellergebnis (Befund Pilot 1, 2026-12-01).
+ */
+export function isRoutingRejection(status: number, message: string): boolean {
+  return status === 404 && /no endpoints found/i.test(message);
 }
 
 function readBody(req: IncomingMessage): Promise<string> {

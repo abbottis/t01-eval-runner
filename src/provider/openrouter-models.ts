@@ -9,7 +9,7 @@ export interface OpenRouterModelEntry {
   id: string;
   context_length?: number;
   supported_parameters?: string[];
-  pricing?: Record<string, string | number | undefined>;
+  pricing?: Record<string, unknown>;
   /** Reasoning-Eigenschaften der Route laut /models (Befund 2026-11-08: maschinenlesbar) */
   reasoning?: { mandatory?: boolean; supported_efforts?: string[] | null; default_effort?: string; default_enabled?: boolean; supports_max_tokens?: boolean };
 }
@@ -50,12 +50,17 @@ export function routePriceFromEntry(entry: OpenRouterModelEntry, source: string,
     if (v === undefined || v === null || v === "" || !Number.isFinite(Number(v))) throw new Error(`${entry.id}: Preis „${key}“ fehlt in /models`);
     return Number(v);
   };
-  const optional = (key: string): number | undefined => (p[key] === undefined ? undefined : Number(p[key]));
+  // Preisstaffeln (`overrides`: Uhrzeit, Wochentag, Promptgröße): je Feld der höchste Wert, damit Reservierung und
+  // Startregel nie zu niedrig rechnen (Befund Pilot 1, 2026-12-01: DeepSeek werktags zeitweise doppelt)
+  const tiers = Array.isArray(p.overrides) ? (p.overrides as Array<Record<string, unknown>>) : [];
+  const withTiers = (key: string, base: number): number =>
+    Math.max(base, ...tiers.map((t) => Number(t[key])).filter((v) => Number.isFinite(v)));
+  const optional = (key: string): number | undefined => (p[key] === undefined ? undefined : withTiers(key, Number(p[key])));
   return RoutePrice.parse({
     currency: "USD",
     unit: "per_token",
-    input: required("prompt"),
-    output: required("completion"),
+    input: withTiers("prompt", required("prompt")),
+    output: withTiers("completion", required("completion")),
     cache_read: optional("input_cache_read"),
     cache_write: optional("input_cache_write"),
     request_fee: optional("request") ?? 0,
@@ -85,7 +90,7 @@ export interface OpenRouterEndpoint {
   name?: string;
   provider_name?: string;
   tag?: string;
-  pricing?: Record<string, string | number | undefined>;
+  pricing?: Record<string, unknown>;
 }
 
 /** Endpunkte eines Modells aus dem öffentlichen /models/<id>/endpoints (ohne Schlüssel). */
