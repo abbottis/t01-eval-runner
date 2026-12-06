@@ -28,7 +28,7 @@ function row(over: Partial<RequestRow>): RequestRow {
     request_id: "r", experiment_id: "e", run_id: "run", trial_id: "t", task_id: "A1", stage_id: null, role: "candidate", model: "m/a",
     status: "settled", est_input_tokens: 150, max_output_tokens: 10, reserved_nano: 1, generation_id: "g", input_tokens: 120, output_tokens: 2,
     reasoning_tokens: null, cached_input_tokens: null, cost_nano: 1, cost_source: "measured", input_underestimated: 0, reconcile_attempts: 0,
-    error: null, dropped_params: null, ref_input_tokens: 100, tokenizer_factor: 1.5, history_assistant: null, history_reasoning_details: null,
+    error: null, dropped_params: null, ref_input_tokens: 100, tokenizer_factor: 1.5, tokenizer_offset: null, history_assistant: null, history_reasoning_details: null,
     response_reasoning_details: null, upstream_provider: null, started_ms: 0, finished_ms: 1, ...over,
   };
 }
@@ -87,7 +87,7 @@ describe("Referenz und Faktor im Kostenbuch", () => {
       VALUES ('r1', 'alt', 'run', 't', 'A1', 'candidate', 'm/a', 'settled', 150, 10, 1, 0);`);
     db.close();
     const ledger = new Ledger(path);
-    expect(ledger.getRequest("r1")).toMatchObject({ ref_input_tokens: null, tokenizer_factor: null });
+    expect(ledger.getRequest("r1")).toMatchObject({ ref_input_tokens: null, tokenizer_factor: null, tokenizer_offset: null });
     ledger.close();
   });
 });
@@ -118,6 +118,29 @@ describe("Auswertung je Modell", () => {
     const none = collectObservations({ label: "alt", rows });
     expect(none.observations).toHaveLength(0);
     expect(none.skipped[0]!.reason).toContain("@<faktor>");
+  });
+
+  it("mit Aufschlag (v0.1.2): Verhältnis (nativ − Aufschlag) / Referenz nur für Kandidaten", () => {
+    const rows = [
+      row({ request_id: "k", ref_input_tokens: 1247, input_tokens: 2282, est_input_tokens: 2519, tokenizer_factor: 2.02 }),
+      row({ request_id: "g", ref_input_tokens: 44558, input_tokens: 21835, est_input_tokens: 90008, tokenizer_factor: 2.02 }),
+      row({ request_id: "j", role: "judge", model: "j/x", ref_input_tokens: 1000, input_tokens: 1100, tokenizer_factor: 1.25, est_input_tokens: 1250 }),
+    ];
+    const plain = analyzeFactors([{ label: "l", rows }]);
+    expect(plain.models.find((m) => m.model === "m/a")).toMatchObject({ offset: 0, recommended: 2.02 });
+    const a = analyzeFactors([{ label: "l", rows }], 1000);
+    const cand = a.models.find((m) => m.model === "m/a")!;
+    expect(cand.max_ratio).toBeCloseTo(1282 / 1247, 9);
+    expect(cand).toMatchObject({ offset: 1000, recommended: 1.25, underestimated: 0 });
+    expect(a.models.find((m) => m.model === "j/x")).toMatchObject({ offset: 0, max_ratio: 1.1 });
+    expect(a.formula).toContain("(nativ − 1000) / Referenz bei Kandidaten");
+  });
+
+  it("Unterschätzung berücksichtigt den im Lauf verwendeten Aufschlag", () => {
+    const rows = [row({ ref_input_tokens: 1247, input_tokens: 2282, est_input_tokens: 2559, tokenizer_factor: 1.25, tokenizer_offset: 1000 })];
+    expect(analyzeFactors([{ label: "l", rows }]).models[0]).toMatchObject({ underestimated: 0 });
+    const ohne = [row({ ref_input_tokens: 1247, input_tokens: 2282, est_input_tokens: 1559, tokenizer_factor: 1.25, tokenizer_offset: 0 })];
+    expect(analyzeFactors([{ label: "l", rows: ohne }]).models[0]).toMatchObject({ underestimated: 1 });
   });
 
   it("ignoriert offene, abgelehnte und Requests ohne native Tokens", () => {
@@ -164,6 +187,24 @@ describe("npm run tokenizer-factors", () => {
     expect(md).toContain("| j/x | judge | 1 |");
     expect(JSON.parse(logs[0]!).models).toHaveLength(2);
     expect(await hashLedger()).toBe(before);
+  });
+
+  it("--offset rechnet die Kandidatenempfehlung mit Aufschlag und weist ihn aus", async () => {
+    h = await createHarness({ tokenizerFactor: 3 });
+    const cand = h.addTrial();
+    h.fake.enqueue(json("g-c", REF + 1000));
+    await h.chat(cand, { ...MSG, max_tokens: 20 });
+    const out = await mkdtemp(join(tmpdir(), "t01-factors-off-"));
+    tmp.push(out);
+    const logs: string[] = [];
+    expect(await runTokenizerFactors(["--run", h.dir, "--offset", "1000", "--out", out], { log: (s) => logs.push(s), err: (s) => logs.push(s) })).toBe(0);
+    const res = JSON.parse(await readFile(join(out, "tokenizer-factors.json"), "utf8"));
+    expect(res.models[0]).toMatchObject({ offset: 1000, max_ratio: 1, recommended: 1.25 });
+    expect(await readFile(join(out, "tokenizer-factors.md"), "utf8")).toContain("tokenizer_offset");
+    expect(JSON.parse(logs[0]!).models[0]).toMatchObject({ offset: 1000, recommended: 1.25 });
+    const errs: string[] = [];
+    expect(await runTokenizerFactors(["--run", h.dir, "--offset", "1,5"], { err: (s) => errs.push(s) })).toBe(2);
+    expect(errs[0]).toContain("ungültiger Aufschlag");
   });
 
   it("ohne --run oder ohne Kostenbuch: Fehlercode 2", async () => {

@@ -2,7 +2,7 @@ import type { ChartDef } from "./charts.ts";
 import { deNumber, dePoints } from "./charts.ts";
 import { AREAS, type AreaSummary, type ResultDataset, type ResultRow } from "./dataset.ts";
 import { FONT_FAMILY, type LoadedFont } from "./fonts.ts";
-import { renderMarkdown, type ReportData, routeText } from "./report.ts";
+import { renderMarkdown, type ReportData, routeText, type TokenizerManifest } from "./report.ts";
 import type { ReviewList } from "./review.ts";
 
 /**
@@ -83,6 +83,17 @@ export function reasoningExhaustedNote(n: number): string {
   return n === 1 ? "1 Antwort nur Reasoning, abgeschnitten" : `${n} Antworten nur Reasoning, abgeschnitten`;
 }
 
+/** Schätzregel der Kandidaten-Inputtokens vor jedem Request (Konzept 7.4 Punkt 2, Aufschlag ab v0.1.2) */
+export function inputEstimateText(t: TokenizerManifest | undefined): string {
+  if (!t) return "nicht im Laufdatensatz erfasst";
+  const f = t.candidate.factor.toFixed(2).replace(".", ",");
+  const offset = t.candidate.offset ?? 0;
+  const rule = offset > 0
+    ? `Referenz × ${f} + ${offset.toLocaleString("de-DE")} Token je Request (Aufschlag, Ergänzung zu Konzept 7.4)`
+    : `Referenz × ${f}`;
+  return `${rule}${t.candidate.provisional ? ", Faktor vorläufig (nicht kalibriert)" : ""}; eine Unterschätzung stoppt das Experiment`;
+}
+
 /** Wie verbindlich der Reasoning-Deckel war (Befund C.6, 2026-11-25) */
 export function reasoningCapText(c: string | undefined): string {
   switch (c) {
@@ -137,6 +148,7 @@ function methodItems(d: DocumentInput): MethodItem[] {
     { label: "Runner", value: `${m.runner_version} (${m.runner_commit})` },
     { label: "Profil", value: `${m.profile_id}, Modell ${m.model}, Zugang OpenRouter${m.route ? `, Route ${routeText(m.route)}` : ""}, Thinking ${thinking}` },
     { label: "Reasoning-Deckel", value: reasoningCapText(m.reasoning_cap?.control) },
+    { label: "Inputschätzung", value: inputEstimateText(m.tokenizer) },
     { label: "Bewertung", value: `technische Kriterien deterministisch; semantische Kriterien: ${judges}. Der Mittelwert ist ein Rubrikwert, keine statistisch bestätigte Wahrheit.` },
     { label: "Trials", value: `geplant ${d.coverage.planned}, gestartet ${d.coverage.started}, abgeschlossen bewertet ${d.coverage.completed}, bestanden ${d.coverage.passed}, offene Bestehensurteile ${open}` },
     { label: "Abbruch", value: d.stopReason ?? "kein globaler Abbruch" },

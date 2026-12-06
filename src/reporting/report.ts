@@ -38,7 +38,8 @@ export interface RunManifest {
 }
 
 export interface TokenizerManifest {
-  candidate: { model: string; factor: number; provisional: boolean };
+  /** offset: fester Aufschlag je Request (ab v0.1.2; fehlt in älteren Manifesten = 0) */
+  candidate: { model: string; factor: number; offset?: number; provisional: boolean };
   judges: Array<{ model: string; factor: number; source: "table" | "fallback" }>;
   /** Version der Judge-Faktortabelle im Runner */
   judge_table_version: string;
@@ -200,7 +201,7 @@ const CSV_COLUMNS: (keyof RequestRow)[] = [
   "request_id", "experiment_id", "run_id", "trial_id", "task_id", "stage_id", "role", "model", "status",
   "est_input_tokens", "max_output_tokens", "reserved_nano", "generation_id", "input_tokens", "output_tokens",
   "reasoning_tokens", "cached_input_tokens", "cost_nano", "cost_source", "input_underestimated", "error", "started_ms", "finished_ms",
-  "ref_input_tokens", "tokenizer_factor",
+  "ref_input_tokens", "tokenizer_factor", "tokenizer_offset",
   "history_assistant", "history_reasoning_details", "response_reasoning_details", "upstream_provider",
 ];
 

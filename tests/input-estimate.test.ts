@@ -1,7 +1,7 @@
 // Inputschätzung mit Aufschlag je Nachricht und Tool (SPEC, offener Punkt 4).
 // Nachbau des ersten Pi-Requests aus dem A.4-Lauf gegen den simulierten Provider.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { countReferenceTokens, estimateInputTokens, INPUT_OVERHEAD_PER_MESSAGE, INPUT_OVERHEAD_PER_TOOL } from "../src/accounting/tokenizer.ts";
+import { countReferenceTokens, estimateFromReference, estimateInputTokens, INPUT_OVERHEAD_PER_MESSAGE, INPUT_OVERHEAD_PER_TOOL } from "../src/accounting/tokenizer.ts";
 import { DEV_ANSCHLUSS_TASK } from "../src/cli/dev-anschluss-task.ts";
 import { createPiTrialSession } from "../src/pi/trial-session.ts";
 import { FakeExecutor } from "./fakes/fake-executor.ts";
@@ -50,5 +50,26 @@ describe("Inputschätzung", () => {
     // Ohne Aufschlag lag die Schätzung unter dem nativen Wert; mit Aufschlag mindestens 15 % darüber
     expect(Math.ceil(ref * 1.5)).toBeLessThan(MEASURED_NATIVE_INPUT);
     expect(estimateInputTokens(body, 1.5)).toBeGreaterThanOrEqual(Math.ceil(MEASURED_NATIVE_INPUT * 1.15));
+  });
+});
+
+describe("Schätzung aus Referenz mit Aufschlag (v0.1.2)", () => {
+  it("Aufschlag 0 entspricht der Schätzung bis v0.1.1", () => {
+    for (const [ref, f] of [[1247, 1.5], [4737, 2.02], [44558, 1.25]] as const) {
+      expect(estimateFromReference(ref, f)).toBe(Math.ceil(ref * f));
+      expect(estimateFromReference(ref, f, 0)).toBe(Math.ceil(ref * f));
+    }
+  });
+
+  it("Aufschlag wird vor dem Aufrunden addiert", () => {
+    expect(estimateFromReference(1247, 1.25, 1000)).toBe(Math.ceil(1247 * 1.25 + 1000));
+    expect(estimateFromReference(20000, 1.25, 1000)).toBe(26000);
+  });
+
+  it("deckt die gemessenen Grok-Fälle mit Aufschlag 1000 und Faktor 1,25 ab", () => {
+    // Referenz → nativ aus den Grok-Läufen 2026-12-03/06 (Route xai), u. a. die beiden Stopp-Requests
+    for (const [ref, native] of [[1247, 2282], [1747, 2760], [2304, 3298], [4389, 5303], [10226, 10767], [44558, 21835]] as const) {
+      expect(estimateFromReference(ref, 1.25, 1000)).toBeGreaterThanOrEqual(native);
+    }
   });
 });

@@ -31,6 +31,26 @@ describe("Profil", () => {
     await expect(profileFrom((p) => (p.model.tokenizer_factor = 1.1))).rejects.toThrow(/tokenizer_factor/);
   });
 
+  it("Aufschlag je Request fehlt → 0 (Verhalten bis v0.1.1)", async () => {
+    const r = parseProfile(await readFile(EXAMPLE, "utf8"));
+    expect(r.profile.model.tokenizer_offset).toBe(0);
+    expect(r.tokenizerOffset).toBe(0);
+  });
+
+  it("übernimmt einen Aufschlag je Request (v0.1.2)", async () => {
+    const r = await profileFrom((p) => {
+      p.model.tokenizer_factor = 1.25;
+      p.model.tokenizer_offset = 1000;
+    });
+    expect(r.tokenizerOffset).toBe(1000);
+    expect(r.tokenizerFactor).toBe(1.25);
+  });
+
+  it("lehnt negative oder gebrochene Aufschläge ab", async () => {
+    await expect(profileFrom((p) => (p.model.tokenizer_offset = -1))).rejects.toThrow(/tokenizer_offset/);
+    await expect(profileFrom((p) => (p.model.tokenizer_offset = 10.5))).rejects.toThrow(/tokenizer_offset/);
+  });
+
   it("lehnt Teilbudgets über dem Höchstwert ab", async () => {
     await expect(profileFrom((p) => (p.budget.candidate_max = 7))).rejects.toThrow(
       /Teilbudgets \(9.50\) überschreiten max_total \(9.00\)/,

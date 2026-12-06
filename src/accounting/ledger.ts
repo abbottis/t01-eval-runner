@@ -66,6 +66,8 @@ export interface ReserveInput {
   ref_input_tokens?: number;
   /** Für diesen Request verwendeter Tokenizer-Faktor. */
   tokenizer_factor?: number;
+  /** Für diesen Request verwendeter fester Aufschlag in Token (Schätzung = Referenz × Faktor + Aufschlag). */
+  tokenizer_offset?: number;
   /** Verlauf im Request (Abnahmetest 37): Assistant-Nachrichten und davon solche mit `reasoning_details`. */
   history?: { assistant: number; with_reasoning_details: number };
 }
@@ -98,6 +100,8 @@ export interface RequestRow {
   ref_input_tokens: number | null;
   /** Verwendeter Tokenizer-Faktor; null in Kostenbüchern vor dieser Spalte. */
   tokenizer_factor: number | null;
+  /** Verwendeter Aufschlag in Token je Request; null in Kostenbüchern vor dieser Spalte (bis v0.1.1, entspricht 0). */
+  tokenizer_offset: number | null;
   /** Assistant-Nachrichten im gesendeten Verlauf (Abnahmetest 37); null in älteren Kostenbüchern. */
   history_assistant: number | null;
   /** Davon mit nicht leerem `reasoning_details`; null in älteren Kostenbüchern. */
@@ -186,6 +190,7 @@ CREATE TABLE IF NOT EXISTS requests (
   dropped_params TEXT,
   ref_input_tokens INTEGER,
   tokenizer_factor REAL,
+  tokenizer_offset INTEGER,
   history_assistant INTEGER,
   history_reasoning_details INTEGER,
   response_reasoning_details INTEGER,
@@ -215,6 +220,8 @@ export class Ledger {
     const reqCols = new Set((this.db.prepare("PRAGMA table_info(requests)").all() as Array<{ name: string }>).map((c) => c.name));
     if (!reqCols.has("ref_input_tokens")) this.db.exec("ALTER TABLE requests ADD COLUMN ref_input_tokens INTEGER");
     if (!reqCols.has("tokenizer_factor")) this.db.exec("ALTER TABLE requests ADD COLUMN tokenizer_factor REAL");
+    // Kostenbücher vor tokenizer_offset (bis v0.1.1)
+    if (!reqCols.has("tokenizer_offset")) this.db.exec("ALTER TABLE requests ADD COLUMN tokenizer_offset INTEGER");
     // Kostenbücher vor Verlaufs- und Anbieterspalten (bis 2411dd4)
     for (const [col, type] of [["history_assistant", "INTEGER"], ["history_reasoning_details", "INTEGER"], ["response_reasoning_details", "INTEGER"], ["upstream_provider", "TEXT"]] as const) {
       if (!reqCols.has(col)) this.db.exec(`ALTER TABLE requests ADD COLUMN ${col} ${type}`);
@@ -336,8 +343,8 @@ export class Ledger {
         .prepare(
           `INSERT INTO requests (request_id, experiment_id, run_id, trial_id, task_id, stage_id, role, model, status,
              est_input_tokens, max_output_tokens, reserved_nano, dropped_params, ref_input_tokens, tokenizer_factor,
-             history_assistant, history_reasoning_details, started_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             tokenizer_offset, history_assistant, history_reasoning_details, started_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           request_id,
@@ -354,6 +361,7 @@ export class Ledger {
           r.dropped_params?.length ? JSON.stringify(r.dropped_params) : null,
           r.ref_input_tokens ?? null,
           r.tokenizer_factor ?? null,
+          r.tokenizer_offset ?? null,
           r.history?.assistant ?? null,
           r.history?.with_reasoning_details ?? null,
           r.now_ms,

@@ -6,12 +6,14 @@ import { Ledger } from "../accounting/ledger.ts";
 import { analyzeFactors, renderFactorsMarkdown, type RunSource } from "../accounting/tokenizer-calibration.ts";
 
 /**
- * `npm run tokenizer-factors -- --run <laufordner>[@<faktor>] [--run …] [--out <ordner>]`
+ * `npm run tokenizer-factors -- --run <laufordner>[@<faktor>] [--run …] [--offset <token>] [--out <ordner>]`
  *
  * Ermittelt je Modell (Kandidaten und Judges) das größte Verhältnis native Inputtokens / Referenztokens
  * und die Empfehlung nach Konzept 7.4. Offline, ohne Modell- oder Netzaufruf. Das Kostenbuch wird als
  * Kopie gelesen und bleibt unverändert. `@<faktor>` ist nur für Läufe bis 55a5075 nötig, deren
  * Kostenbuch die Referenz noch nicht speichert: der im Lauf verwendete Faktor (Profil bzw. Kalibrierkonfiguration).
+ * `--offset <token>` (ab v0.1.2): Empfehlung für Kandidaten mit festem Aufschlag je Request, also aus
+ * (nativ − Aufschlag) / Referenz; passend zu `model.tokenizer_offset` im Profil. Judges bleiben ohne Aufschlag.
  */
 
 export interface TokenizerFactorsDeps {
@@ -20,7 +22,7 @@ export interface TokenizerFactorsDeps {
   now?: () => number;
 }
 
-const USAGE = "Aufruf: npm run tokenizer-factors -- --run <laufordner>[@<faktor>] [--run …] [--out <ordner>]";
+const USAGE = "Aufruf: npm run tokenizer-factors -- --run <laufordner>[@<faktor>] [--run …] [--offset <token>] [--out <ordner>]";
 
 export function parseRunArg(arg: string): { dir: string; factor?: number } | string {
   const at = arg.lastIndexOf("@");
@@ -52,15 +54,20 @@ export async function runTokenizerFactors(argv: string[], deps: TokenizerFactors
   const log = deps.log ?? ((s: string) => console.log(s));
   const err = deps.err ?? ((s: string) => console.error(s));
   const now = deps.now ?? Date.now;
-  let values: { run?: string[]; out?: string };
+  let values: { run?: string[]; out?: string; offset?: string };
   try {
-    ({ values } = parseArgs({ args: argv, options: { run: { type: "string", multiple: true }, out: { type: "string" } }, strict: true }));
+    ({ values } = parseArgs({ args: argv, options: { run: { type: "string", multiple: true }, out: { type: "string" }, offset: { type: "string" } }, strict: true }));
   } catch (e) {
     err(`${(e as Error).message}\n${USAGE}`);
     return 2;
   }
   if (!values.run?.length) {
     err(USAGE);
+    return 2;
+  }
+  const offset = values.offset === undefined ? 0 : Number(values.offset);
+  if (!Number.isInteger(offset) || offset < 0) {
+    err(`ungültiger Aufschlag: ${values.offset} (ganze Zahl ≥ 0)`);
     return 2;
   }
   const sources: RunSource[] = [];
@@ -80,12 +87,12 @@ export async function runTokenizerFactors(argv: string[], deps: TokenizerFactors
     }
     sources.push({ label: basename(dir), rows, ...(parsed.factor !== undefined ? { factorUsed: parsed.factor } : {}) });
   }
-  const analysis = analyzeFactors(sources);
+  const analysis = analyzeFactors(sources, offset);
   const outDir = resolve(values.out ?? join("runs", `tokenizer-factors-${new Date(now()).toISOString().replace(/[:.]/g, "-")}`));
   await mkdir(outDir, { recursive: true });
   const runs = sources.map((s) => (s.factorUsed !== undefined ? `${s.label} (Faktor im Lauf ${s.factorUsed})` : s.label));
   await writeFile(join(outDir, "tokenizer-factors.json"), `${JSON.stringify({ runs, ...analysis }, null, 2)}\n`);
   await writeFile(join(outDir, "tokenizer-factors.md"), renderFactorsMarkdown(analysis, runs));
-  log(JSON.stringify({ out_dir: outDir, models: analysis.models.map((m) => ({ model: m.model, requests: m.requests, max_ratio: Number(m.max_ratio.toFixed(3)), recommended: m.recommended })) }));
+  log(JSON.stringify({ out_dir: outDir, models: analysis.models.map((m) => ({ model: m.model, requests: m.requests, max_ratio: Number(m.max_ratio.toFixed(3)), recommended: m.recommended, ...(m.offset > 0 ? { offset: m.offset } : {}) })) }));
   return analysis.models.length ? 0 : 3;
 }

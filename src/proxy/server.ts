@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { RoutePrice } from "../../contracts/index.ts";
 import { DuplicateGenerationError, type Ledger, PROVIDER_ACCESS_STATUSES } from "../accounting/ledger.ts";
-import { referenceInputTokens } from "../accounting/tokenizer.ts";
+import { estimateFromReference, referenceInputTokens } from "../accounting/tokenizer.ts";
 import { normalizeOpenRouterUsage, reservationNano, settledCost } from "../accounting/usage.ts";
 import type { ReasoningRoute } from "../provider/openrouter-models.ts";
 import { applyReasoningCap, applyThinking, filterChatBody, type ThinkingPolicy } from "./params.ts";
@@ -24,6 +24,8 @@ export interface ProxyOptions {
   };
   price: RoutePrice;
   tokenizerFactor: number;
+  /** Fester Aufschlag in Token je Request für Kandidatenrequests (Profil); Judges ohne Aufschlag. Standard 0. */
+  tokenizerOffset?: number;
   /** Thinking-Vorgabe aus dem Profil; Standard: Thinking wie von der Route vorgesehen, ohne festen Effort. */
   thinking?: ThinkingPolicy;
   host?: string;
@@ -136,9 +138,11 @@ export class ModelProxy {
     if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
     applyReasoningCap(body, maxTokens, cred.reasoningShare, thinking, dropped, cred.reasoningRoute);
 
+    // Judges tragen einen eigenen Faktor und keinen Aufschlag; Kandidaten nutzen Faktor und Aufschlag des Profils
     const tokenizerFactor = cred.tokenizerFactor ?? this.opts.tokenizerFactor;
+    const tokenizerOffset = cred.tokenizerFactor !== undefined ? 0 : (this.opts.tokenizerOffset ?? 0);
     const refInput = referenceInputTokens(body);
-    const estInput = Math.ceil(refInput * tokenizerFactor);
+    const estInput = estimateFromReference(refInput, tokenizerFactor, tokenizerOffset);
     const stageHeader = req.headers[STAGE_HEADER];
     const reservation = this.opts.ledger.reserve({
       trial_id: trialId,
@@ -150,6 +154,7 @@ export class ModelProxy {
       dropped_params: dropped,
       ref_input_tokens: refInput,
       tokenizer_factor: tokenizerFactor,
+      tokenizer_offset: tokenizerOffset,
       history: reasoningHistory(body),
     });
     if (!reservation.ok) {
