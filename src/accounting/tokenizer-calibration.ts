@@ -1,4 +1,5 @@
 import type { RequestRow, Role } from "./ledger.ts";
+import { estimateFromReference } from "./tokenizer.ts";
 import { MIN_TOKENIZER_FACTOR, recommendTokenizerFactor, TOKENIZER_FACTOR_MARGIN } from "./tokenizer-factors.ts";
 
 /**
@@ -21,8 +22,11 @@ export interface Observation {
   model: string;
   reference: number;
   native: number;
+  /** (nativ − angesetzter Aufschlag) / Referenz; ohne `--offset` gleich nativ / Referenz */
   ratio: number;
   factor_used: number;
+  /** Im Lauf verwendeter Aufschlag je Request (0 in Kostenbüchern bis v0.1.1) */
+  offset_used: number;
   /** ledger: Referenz gespeichert; derived: aus Schätzung und angegebenem Faktor zurückgerechnet */
   reference_source: "ledger" | "derived";
 }
@@ -39,6 +43,8 @@ export interface ModelFactor {
   factor_used: { min: number; max: number };
   /** Requests, bei denen nativ > Schätzung (Stopp im Lauf) */
   underestimated: number;
+  /** Für die Empfehlung angesetzter Aufschlag je Request (nur Kandidaten, `--offset`); 0 = reiner Faktor */
+  offset: number;
   recommended: number;
   derived_only: boolean;
 }
@@ -55,7 +61,11 @@ export interface FactorAnalysis {
   skipped: Skipped[];
 }
 
-export function collectObservations(src: RunSource): { observations: Observation[]; skipped: Skipped[] } {
+/**
+ * `candidateOffset`: angesetzter Aufschlag je Kandidatenrequest für die Empfehlung (v0.1.2). Das Verhältnis wird dann
+ * als (nativ − Aufschlag) / Referenz gerechnet; Judges bleiben ohne Aufschlag.
+ */
+export function collectObservations(src: RunSource, candidateOffset = 0): { observations: Observation[]; skipped: Skipped[] } {
   const observations: Observation[] = [];
   const skip = new Map<string, number>();
   const bump = (reason: string) => skip.set(reason, (skip.get(reason) ?? 0) + 1);
@@ -84,6 +94,7 @@ export function collectObservations(src: RunSource): { observations: Observation
       bump("ohne Referenzwert (Kostenbuch vor dieser Spalte; Faktor mit @<faktor> angeben)");
       continue;
     }
+    const applied = r.role === "candidate" ? candidateOffset : 0;
     observations.push({
       run: src.label,
       request_id: r.request_id,
@@ -91,8 +102,9 @@ export function collectObservations(src: RunSource): { observations: Observation
       model: r.model,
       reference,
       native: r.input_tokens,
-      ratio: r.input_tokens / reference,
+      ratio: (r.input_tokens - applied) / reference,
       factor_used: factor,
+      offset_used: r.tokenizer_offset ?? 0,
       reference_source: source,
     });
   }
@@ -105,11 +117,11 @@ function median(xs: number[]): number {
   return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
 }
 
-export function analyzeFactors(sources: RunSource[]): FactorAnalysis {
+export function analyzeFactors(sources: RunSource[], candidateOffset = 0): FactorAnalysis {
   const all: Observation[] = [];
   const skipped: Skipped[] = [];
   for (const src of sources) {
-    const c = collectObservations(src);
+    const c = collectObservations(src, candidateOffset);
     all.push(...c.observations);
     skipped.push(...c.skipped);
   }
@@ -127,13 +139,15 @@ export function analyzeFactors(sources: RunSource[]): FactorAnalysis {
       median_ratio: median(obs.map((o) => o.ratio)),
       max_request: { run: top.run, request_id: top.request_id, reference: Math.round(top.reference), native: top.native },
       factor_used: { min: Math.min(...used), max: Math.max(...used) },
-      underestimated: obs.filter((o) => o.native > Math.ceil(o.reference * o.factor_used)).length,
+      underestimated: obs.filter((o) => o.native > estimateFromReference(o.reference, o.factor_used, o.offset_used)).length,
+      offset: obs.some((o) => o.role === "candidate") ? candidateOffset : 0,
       recommended: recommendTokenizerFactor(top.ratio),
       derived_only: obs.every((o) => o.reference_source === "derived"),
     };
   });
   models.sort((a, b) => a.model.localeCompare(b.model));
-  return { formula: `f = max(${MIN_TOKENIZER_FACTOR}; größtes Verhältnis nativ / Referenz × ${TOKENIZER_FACTOR_MARGIN}), aufgerundet auf 0,01`, models, skipped };
+  const ratio = candidateOffset > 0 ? `(nativ − ${candidateOffset}) / Referenz bei Kandidaten, sonst nativ / Referenz` : "nativ / Referenz";
+  return { formula: `f = max(${MIN_TOKENIZER_FACTOR}; größtes Verhältnis ${ratio} × ${TOKENIZER_FACTOR_MARGIN}), aufgerundet auf 0,01`, models, skipped };
 }
 
 const de = (n: number, digits = 2) => n.toFixed(digits).replace(".", ",");
@@ -144,12 +158,14 @@ export function renderFactorsMarkdown(a: FactorAnalysis, runs: string[]): string
   out.push(`Formel (Konzept 7.4): ${a.formula.replace(/(\d)\.(\d)/g, "$1,$2")}.`);
   out.push("Referenz: o200k_base über Nachrichten und Tools plus Aufschlag je Nachricht und Tool, vor dem Faktor.", "");
   out.push("Läufe:", ...runs.map((r) => `- ${r}`), "");
-  out.push("| Modell | Rolle | Requests | Median nativ/Ref. | Max nativ/Ref. | Faktor im Lauf | Unterschätzt | Empfehlung |");
-  out.push("|---|---|---:|---:|---:|---:|---:|---:|");
+  const withOffset = a.models.some((m) => m.offset > 0);
+  out.push(`| Modell | Rolle | Requests | Median nativ/Ref. | Max nativ/Ref. | Faktor im Lauf | Unterschätzt | Empfehlung |${withOffset ? " Aufschlag |" : ""}`);
+  out.push(`|---|---|---:|---:|---:|---:|---:|---:|${withOffset ? "---:|" : ""}`);
   for (const m of a.models) {
     const used = m.factor_used.min === m.factor_used.max ? de(m.factor_used.min) : `${de(m.factor_used.min)}–${de(m.factor_used.max)}`;
-    out.push(`| ${m.model} | ${m.roles.join(", ")} | ${m.requests} | ${de(m.median_ratio, 3)} | ${de(m.max_ratio, 3)} | ${used} | ${m.underestimated} | **${de(m.recommended)}** |`);
+    out.push(`| ${m.model} | ${m.roles.join(", ")} | ${m.requests} | ${de(m.median_ratio, 3)} | ${de(m.max_ratio, 3)} | ${used} | ${m.underestimated} | **${de(m.recommended)}** |${withOffset ? ` ${m.offset} |` : ""}`);
   }
+  if (withOffset) out.push("", "Verhältnisse und Empfehlung mit Aufschlag: (nativ − Aufschlag) / Referenz; im Profil `tokenizer_factor` = Empfehlung und `tokenizer_offset` = Aufschlag setzen.");
   out.push("");
   if (a.models.some((m) => m.derived_only)) out.push("Referenz bei Modellen aus älteren Kostenbüchern aus Schätzung und angegebenem Faktor zurückgerechnet (Abweichung unter 1 Token je Request).", "");
   if (a.skipped.length) {

@@ -16,6 +16,8 @@ export class ProfileError extends Error {
 export interface ResolvedProfile {
   profile: Profile;
   tokenizerFactor: number;
+  /** Fester Aufschlag in Token je Request (Profil `model.tokenizer_offset`, Standard 0). */
+  tokenizerOffset: number;
   /** true, solange kein kalibrierter Faktor gesetzt ist; der Bericht weist das aus. */
   tokenizerFactorProvisional: boolean;
 }
@@ -28,6 +30,7 @@ export function parseProfile(yamlText: string): ResolvedProfile {
   return {
     profile,
     tokenizerFactor: calibrated ?? PROVISIONAL_TOKENIZER_FACTOR,
+    tokenizerOffset: profile.model.tokenizer_offset,
     tokenizerFactorProvisional: calibrated === null,
   };
 }

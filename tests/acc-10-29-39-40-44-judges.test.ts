@@ -416,13 +416,45 @@ describe("Screen mit Judge-Paar (simuliert)", () => {
     }
     const report = JSON.parse(await readFile(join(res.out_dir, "report.json"), "utf8"));
     expect(report.manifest.tokenizer).toEqual({
-      candidate: { model: "author/model-version", factor: 2.5, provisional: false },
+      candidate: { model: "author/model-version", factor: 2.5, offset: 0, provisional: false },
       judges: [
         { model: "familie-a/judge-a", factor: 1.8, source: "table" },
         { model: "familie-b/judge-b", factor: 1.5, source: "fallback" },
       ],
       judge_table_version: "test-1",
     });
+  });
+
+  it("Aufschlag je Request (v0.1.2): nur Kandidatenrequests, Kostenbuch, Manifest und Bericht weisen ihn aus", async () => {
+    fake.enqueue(
+      { kind: "json", id: "g-cand", usage: usage(30, 10) },
+      { kind: "json", id: "g-ja", usage: usage(400, 200), content: judgeAnswer([2, 2, 2, 2, 2, 2, 0]) },
+      { kind: "json", id: "g-jb", usage: usage(400, 200), content: judgeAnswer([2, 2, 2, 2, 2, 0, 0]) },
+    );
+    const base = await options();
+    const res = await runScreen({
+      ...base,
+      profile: { ...base.profile, tokenizerFactor: 1.25, tokenizerOffset: 1000, tokenizerFactorProvisional: false },
+      judgeTokenizerFactors: { version: "test-1", factors: { "familie-a/judge-a": 1.8 } },
+    });
+    expect(res.started).toBe(true);
+    const ledger = new Ledger(join(res.out_dir, "ledger.sqlite"));
+    try {
+      const rows = ledger.listRequests(res.experiment_id);
+      expect(rows.map((r) => [r.role, r.tokenizer_factor, r.tokenizer_offset])).toEqual([
+        ["candidate", 1.25, 1000],
+        ["judge", 1.8, 0],
+        ["judge", 1.5, 0],
+      ]);
+      for (const r of rows) expect(r.est_input_tokens).toBe(Math.ceil(r.ref_input_tokens! * r.tokenizer_factor! + r.tokenizer_offset!));
+    } finally {
+      ledger.close();
+    }
+    const report = JSON.parse(await readFile(join(res.out_dir, "report.json"), "utf8"));
+    expect(report.manifest.tokenizer.candidate).toEqual({ model: "author/model-version", factor: 1.25, offset: 1000, provisional: false });
+    const md = await readFile(join(res.out_dir, "report.md"), "utf8");
+    expect(md).toContain("**Inputschätzung:** Referenz × 1,25 + 1.000 Token je Request (Aufschlag, Ergänzung zu Konzept 7.4)");
+    expect(await readFile(join(res.out_dir, "requests.csv"), "utf8")).toMatch(/tokenizer_factor,tokenizer_offset/);
   });
 
   it("18 gegen 14: sichtbarer Mittelwert, pending_review, offene Quote (Abnahmetest 29, 39)", async () => {

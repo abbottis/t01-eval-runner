@@ -39,3 +39,11 @@ export function referenceInputTokens(body: { messages?: unknown; tools?: unknown
   const text = JSON.stringify({ messages: body.messages ?? [], tools: body.tools ?? [] });
   return countReferenceTokens(text) + messages * INPUT_OVERHEAD_PER_MESSAGE + tools * INPUT_OVERHEAD_PER_TOOL;
 }
+
+/**
+ * Inputschätzung aus einem schon gezählten Referenzwert (Konzept 7.4 Punkt 2, Aufschlag ab v0.1.2):
+ * Referenz × Faktor plus fester Aufschlag je Request, aufgerundet. Aufschlag 0 ergibt exakt die Schätzung bis v0.1.1.
+ */
+export function estimateFromReference(refInput: number, factor: number, offset = 0): number {
+  return Math.ceil(refInput * factor + offset);
+}

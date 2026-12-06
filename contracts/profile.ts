@@ -22,6 +22,10 @@ export const ModelConfig = z.object({
   thinking_effort: z.string().min(1).optional(),
   // null = vorläufig 1,5; nach Kalibrierung mindestens 1,25 (Konzept 7.4)
   tokenizer_factor: z.number().min(1.25).nullable(),
+  // Fester Aufschlag in Token je Request, vor dem Vergleich mit dem nativen Zähler: Schätzung = Referenz × Faktor
+  // + Aufschlag (Runner v0.1.2, Freigabe Tobias 2026-12-06 als Ergänzung zu Konzept 7.4). Für Routen, die je Request
+  // eine feste Tokenmenge hinzufügen (z. B. xai: ca. 1.000). Fehlt das Feld, gilt 0 wie bis v0.1.1.
+  tokenizer_offset: z.number().int().min(0).default(0),
   // Feste Providerroute ohne Fallback (Konzept 3.1, 11.x: kein modellweiter Mindestpreis); Endpunkt-Tags aus
   // /models/<id>/endpoints, z. B. ["deepseek"]. Fehlt das Feld, verteilt OpenRouter frei und der Runner rechnet
   // mit dem Preis aus /models.

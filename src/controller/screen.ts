@@ -235,6 +235,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       upstream: { baseUrl: opts.upstreamBaseUrl, apiKey: opts.apiKey, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) },
       price: opts.price!,
       tokenizerFactor: opts.profile.tokenizerFactor,
+      tokenizerOffset: opts.profile.tokenizerOffset,
       thinking,
       now,
     });
@@ -425,7 +426,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         route: { provider_order: profile.model.provider_order ?? null },
         reasoning_cap: { control: profile.model.thinking === "off" ? "off" : (opts.reasoningRoute?.control ?? "unknown") },
         tokenizer: {
-          candidate: { model: profile.model.id, factor: opts.profile.tokenizerFactor, provisional: opts.profile.tokenizerFactorProvisional },
+          candidate: { model: profile.model.id, factor: opts.profile.tokenizerFactor, offset: opts.profile.tokenizerOffset, provisional: opts.profile.tokenizerFactorProvisional },
           judges: pair && judgedTasks.length ? [...new Set(pair.judges.map((j) => j.model))].map(judgeFactor) : [],
           judge_table_version: judgeTable.version,
         },
