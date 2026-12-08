@@ -8,7 +8,7 @@ import { buildDataset, renderSummaryCsv, type ResultDataset, type TaskInfo } fro
 import { type DocumentInput, reasoningCapText, renderFullMarkdown, renderHtml } from "./document.ts";
 import { missingGlyphs, parseGlyphWidths } from "./font-metrics.ts";
 import { FONT_FAMILY, FONT_FILES, loadFonts } from "./fonts.ts";
-import { type ReportData, renderRequestsCsv } from "./report.ts";
+import { type ReportData, renderRejectionsCsv, renderRequestsCsv } from "./report.ts";
 import { type ReviewList, renderReviewMarkdown } from "./review.ts";
 
 /**
@@ -92,6 +92,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
 
   put("report.json", `${JSON.stringify(report, null, 2)}\n`);
   put("requests.csv", renderRequestsCsv(report));
+  put("rejections.csv", renderRejectionsCsv(report));
   put("review.json", `${JSON.stringify(review, null, 2)}\n`);
   put("review.md", renderReviewMarkdown(review));
   put("summary.csv", renderSummaryCsv(dataset));
@@ -175,6 +176,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const warnings = [
     "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
     ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
+    ...(m.tokenizer?.estimate_gate === "incremental" ? ["Inputschätzung im Prüfmodus (--estimate-gate incremental), nicht zur Veröffentlichung"] : []),
     ...(m.runner_commit.endsWith("+dirty") || m.runner_commit === "unbekannt" ? [`Runnerstand nicht eindeutig: ${m.runner_commit}`] : []),
     ...(result.stop_reason ? [`Lauf gestoppt: ${result.stop_reason}`] : []),
     ...(pending ? [`${pending} Bestehensentscheidung(en) offen`] : []),

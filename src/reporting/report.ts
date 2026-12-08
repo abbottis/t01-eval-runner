@@ -2,9 +2,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import type { ResolvedGraderImage } from "../sandbox/grader-images.ts";
 import { join } from "node:path";
 import type { FxRate, RoutePrice, TrialStatus } from "../../contracts/index.ts";
-import type { Ledger, RequestRow, Role } from "../accounting/ledger.ts";
+import type { Ledger, RejectionRow, RequestRow, Role } from "../accounting/ledger.ts";
 import { nanoToUsd, nanoUsdToEur } from "../accounting/money.ts";
 import type { SuiteProvenance } from "../suite/load.ts";
+import { buildEstimateComparison, type EstimateComparison, LIMIT_CODES, renderComparisonMarkdown } from "./estimate-comparison.ts";
 
 /**
  * Offline-Bericht aus dem Kostenbuch (Abnahmetests 9 und 16): liest nur lokale Rohdaten,
@@ -43,6 +44,10 @@ export interface TokenizerManifest {
   judges: Array<{ model: string; factor: number; source: "table" | "fallback" }>;
   /** Version der Judge-Faktortabelle im Runner */
   judge_table_version: string;
+  /** Entscheidende Inputschätzung (ab v0.1.3; fehlt in älteren Manifesten = full) */
+  estimate_gate?: "full" | "incremental";
+  /** Inkrementelle Schätzung wurde je Request mitprotokolliert (ab v0.1.3) */
+  incremental_shadow?: boolean;
 }
 
 export interface RoleBudget {
@@ -69,6 +74,8 @@ export interface TrialSummary {
   cost_sources: string[];
   /** Requests, deren Output den Höchstwert erreichte und fast nur aus Reasoning bestand (SPEC, Punkt 12) */
   reasoning_exhausted: number;
+  /** Letzte Ablehnung an einer Trialgrenze (Input, Output, Requests) mit allen Entscheidungswerten; null ohne (ab v0.1.3) */
+  limit_stop: RejectionRow | null;
 }
 
 export interface ReportData {
@@ -99,6 +106,10 @@ export interface ReportData {
   };
   trials: TrialSummary[];
   requests: RequestRow[];
+  /** Abgelehnte Reservierungen (ab v0.1.3; leer in älteren Kostenbüchern) */
+  rejections: RejectionRow[];
+  /** Schätzvergleich voll gegen inkrementell und Nachrechnung der Limitentscheidungen (ab v0.1.3) */
+  estimate_comparison: EstimateComparison;
 }
 
 /** Anteil Reasoning am Output, ab dem ein Request mit ausgeschöpftem Höchstwert als „vom Reasoning aufgebraucht“ gilt. */
@@ -125,6 +136,7 @@ export function buildReport(
   if (!e) throw new Error(`Experiment ${experimentId} nicht im Kostenbuch`);
   const requests = ledger.listRequests(experimentId);
   const trials = ledger.listTrials(experimentId);
+  const rejections = ledger.listRejections(experimentId);
 
   const roles: RoleBudget[] = (["candidate", "judge", "setup"] as Role[]).map((role) => {
     const rows = requests.filter((r) => r.role === role);
@@ -154,6 +166,7 @@ export function buildReport(
       open_requests: open,
       cost_sources: [...new Set(rows.map((r) => r.cost_source))].sort(),
       reasoning_exhausted: rows.filter(isReasoningExhausted).length,
+      limit_stop: rejections.filter((x) => x.trial_id === t.trial_id && (LIMIT_CODES as readonly string[]).includes(x.code)).at(-1) ?? null,
     };
   });
 
@@ -194,6 +207,8 @@ export function buildReport(
     outcome,
     trials: trialSummaries,
     requests,
+    rejections,
+    estimate_comparison: buildEstimateComparison(requests, rejections, trials),
   };
 }
 
@@ -203,6 +218,15 @@ const CSV_COLUMNS: (keyof RequestRow)[] = [
   "reasoning_tokens", "cached_input_tokens", "cost_nano", "cost_source", "input_underestimated", "error", "started_ms", "finished_ms",
   "ref_input_tokens", "tokenizer_factor", "tokenizer_offset",
   "history_assistant", "history_reasoning_details", "response_reasoning_details", "upstream_provider",
+  "est_full", "est_incremental", "estimate_method", "estimate_reason", "base_request_id", "base_input_tokens", "base_output_tokens",
+  "new_ref_tokens", "estimate_gate", "underestimated_full", "underestimated_incremental",
+];
+
+const REJECTION_COLUMNS: (keyof RejectionRow)[] = [
+  "rejection_id", "experiment_id", "run_id", "trial_id", "task_id", "stage_id", "role", "code", "message", "est_input_tokens",
+  "est_full", "est_incremental", "estimate_method", "estimate_reason", "estimate_gate", "base_request_id", "base_input_tokens",
+  "base_output_tokens", "tokenizer_factor", "new_ref_tokens", "requested_output_tokens", "reserved_nano", "used_requests", "open_requests",
+  "used_input_tokens", "used_input_native", "used_output_tokens", "max_requests", "max_input_tokens", "max_output_tokens", "rejected_ms",
 ];
 
 function csvCell(v: unknown): string {
@@ -214,6 +238,13 @@ function csvCell(v: unknown): string {
 export function renderRequestsCsv(data: ReportData): string {
   const lines = [CSV_COLUMNS.join(",")];
   for (const r of data.requests) lines.push(CSV_COLUMNS.map((c) => csvCell(r[c])).join(","));
+  return `${lines.join("\n")}\n`;
+}
+
+/** Abgelehnte Reservierungen, eine Zeile je Ablehnung (ab v0.1.3). */
+export function renderRejectionsCsv(data: ReportData): string {
+  const lines = [REJECTION_COLUMNS.join(",")];
+  for (const r of data.rejections ?? []) lines.push(REJECTION_COLUMNS.map((c) => csvCell(r[c])).join(","));
   return `${lines.join("\n")}\n`;
 }
 
@@ -254,6 +285,7 @@ export function renderMarkdown(data: ReportData): string {
     );
   }
   out.push("");
+  if (data.estimate_comparison) out.push("## Schätzvergleich", "", ...renderComparisonMarkdown(data.estimate_comparison), "");
   return out.join("\n");
 }
 
@@ -263,6 +295,7 @@ export async function writeReport(dir: string, data: ReportData): Promise<string
     ["report.json", `${JSON.stringify(data, null, 2)}\n`],
     ["requests.csv", renderRequestsCsv(data)],
     ["report.md", renderMarkdown(data)],
+    ["rejections.csv", renderRejectionsCsv(data)],
   ];
   for (const [name, content] of files) await writeFile(join(dir, name), content);
   return files.map(([n]) => join(dir, n));

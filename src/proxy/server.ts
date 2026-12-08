@@ -2,7 +2,16 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { RoutePrice } from "../../contracts/index.ts";
-import { DuplicateGenerationError, type Ledger, PROVIDER_ACCESS_STATUSES } from "../accounting/ledger.ts";
+import {
+  type ConversationState,
+  conversationKey,
+  type EstimateGate,
+  fieldsHash,
+  incrementalEstimate,
+  messageHashes,
+  planIncremental,
+} from "../accounting/incremental-estimate.ts";
+import { DuplicateGenerationError, type EstimateDetail, type Ledger, PROVIDER_ACCESS_STATUSES } from "../accounting/ledger.ts";
 import { estimateFromReference, referenceInputTokens } from "../accounting/tokenizer.ts";
 import { normalizeOpenRouterUsage, reservationNano, settledCost } from "../accounting/usage.ts";
 import type { ReasoningRoute } from "../provider/openrouter-models.ts";
@@ -28,6 +37,11 @@ export interface ProxyOptions {
   tokenizerOffset?: number;
   /** Thinking-Vorgabe aus dem Profil; Standard: Thinking wie von der Route vorgesehen, ohne festen Effort. */
   thinking?: ThinkingPolicy;
+  /**
+   * Welche Inputschätzung über Reservierung und Inputlimit entscheidet (v0.1.3). Standard `full` (Regel bis v0.1.2);
+   * die inkrementelle wird dann nur protokolliert. `incremental` nur im Entwicklungsmodus (Prüfläufe).
+   */
+  estimateGate?: EstimateGate;
   host?: string;
   now?: () => number;
 }
@@ -55,6 +69,8 @@ export class ModelProxy {
   private readonly credentials = new Map<string, Credential>();
   // Letzter kontrollierter Stopp (403) je Trial: Clients wie n8n reichen den Fehlerkörper nicht weiter
   private readonly lastStops = new Map<string, string>(); // trial_id → Code
+  // Letzter gesendeter Request je Unterhaltung (Trial + Stufe): nur Hashes und Request-ID, keine Inhalte (v0.1.3)
+  private readonly conversations = new Map<string, ConversationState>();
   private readonly now: () => number;
   private readonly fetchImpl: typeof fetch;
 
@@ -128,25 +144,50 @@ export class ModelProxy {
     applyThinking(body, parsed, thinking, dropped, cred.reasoningRoute);
     const stream = body.stream === true;
 
+    // Judges tragen einen eigenen Faktor und keinen Aufschlag; Kandidaten nutzen Faktor und Aufschlag des Profils
+    const tokenizerFactor = cred.tokenizerFactor ?? this.opts.tokenizerFactor;
+    const tokenizerOffset = cred.tokenizerFactor !== undefined ? 0 : (this.opts.tokenizerOffset ?? 0);
+    const refInput = referenceInputTokens(body);
+    const stageHeader = req.headers[STAGE_HEADER];
+    const stageId = typeof stageHeader === "string" ? stageHeader : null;
+    // Volle Schätzung (Regel bis v0.1.2) und inkrementelle Schätzung (v0.1.3) nebeneinander; das Gate wählt die entscheidende
+    const estFull = estimateFromReference(refInput, tokenizerFactor, tokenizerOffset);
+    const convKey = conversationKey(trialId, stageId);
+    const hashes = messageHashes(body);
+    const fields = fieldsHash(body);
+    const plan = planIncremental(this.conversations.get(convKey), body, hashes, fields, (id) => this.opts.ledger.getRequest(id));
+    const gate = this.opts.estimateGate ?? "full";
+    const estimate: EstimateDetail = {
+      est_full: estFull,
+      est_incremental: incrementalEstimate(plan, tokenizerFactor, estFull),
+      method: plan.reason === "continuation" ? "incremental" : "full",
+      reason: plan.reason,
+      base_request_id: plan.base_request_id,
+      base_input_tokens: plan.base_input_tokens,
+      base_output_tokens: plan.base_output_tokens,
+      new_ref_tokens: plan.new_ref_tokens,
+      gate,
+    };
+    const estInput = gate === "incremental" ? estimate.est_incremental : estimate.est_full;
+
     // max_tokens durchsetzen: höchstens der verbleibende Outputrahmen des Trials (Konzept 7.4 Punkt 3)
     const remainingOut = this.opts.ledger.remainingOutputTokens(trialId);
     const maxTokens = Math.min(requestedMaxTokens ?? remainingOut, remainingOut);
     if (maxTokens <= 0) {
       this.lastStops.set(trialId, "output_limit");
-      return sendError(res, STOP_STATUS, "output_limit", "Outputrahmen des Trials ist ausgeschöpft");
+      const message = "Outputrahmen des Trials ist ausgeschöpft";
+      this.opts.ledger.recordRejection({
+        trial_id: trialId, stage_id: stageId, code: "output_limit", message, est_input_tokens: estInput,
+        requested_output_tokens: maxTokens, reserved_nano: null, tokenizer_factor: tokenizerFactor, estimate, now_ms: this.now(),
+      });
+      return sendError(res, STOP_STATUS, "output_limit", message);
     }
     if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
     applyReasoningCap(body, maxTokens, cred.reasoningShare, thinking, dropped, cred.reasoningRoute);
 
-    // Judges tragen einen eigenen Faktor und keinen Aufschlag; Kandidaten nutzen Faktor und Aufschlag des Profils
-    const tokenizerFactor = cred.tokenizerFactor ?? this.opts.tokenizerFactor;
-    const tokenizerOffset = cred.tokenizerFactor !== undefined ? 0 : (this.opts.tokenizerOffset ?? 0);
-    const refInput = referenceInputTokens(body);
-    const estInput = estimateFromReference(refInput, tokenizerFactor, tokenizerOffset);
-    const stageHeader = req.headers[STAGE_HEADER];
     const reservation = this.opts.ledger.reserve({
       trial_id: trialId,
-      stage_id: typeof stageHeader === "string" ? stageHeader : null,
+      stage_id: stageId,
       est_input_tokens: estInput,
       max_output_tokens: maxTokens,
       reserved_nano: reservationNano(estInput, maxTokens, price),
@@ -156,6 +197,7 @@ export class ModelProxy {
       tokenizer_factor: tokenizerFactor,
       tokenizer_offset: tokenizerOffset,
       history: reasoningHistory(body),
+      estimate,
     });
     if (!reservation.ok) {
       const status = reservation.code.startsWith("budget") ? 402 : STOP_STATUS;
@@ -163,6 +205,8 @@ export class ModelProxy {
       return sendError(res, status, reservation.code, reservation.message);
     }
     const requestId = reservation.request_id;
+    // Nur gesendete Requests werden Basis einer Fortsetzung; abgelehnte ändern die Unterhaltung nicht
+    this.conversations.set(convKey, { request_id: requestId, message_hashes: hashes, fields_hash: fields });
 
     const upstreamBody = {
       ...body,

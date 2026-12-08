@@ -1,5 +1,6 @@
 import type { TaskEntry, TrialStatus } from "../../contracts/index.ts";
 import type { TrialRecord } from "../controller/screen.ts";
+import { limitStopDetail } from "./estimate-comparison.ts";
 import type { ReportData } from "./report.ts";
 import type { ReviewList } from "./review.ts";
 
@@ -63,6 +64,8 @@ export interface ResultRow {
   open_requests: number;
   /** Requests, die ihr max_tokens erreicht haben und fast nur Reasoning enthielten (Inhalt fehlt oder ist abgeschnitten) */
   reasoning_exhausted: number;
+  /** Begründung eines Limitabbruchs aus dem Kostenbuch, z. B. verbrauchter Input, Schätzung, Methode (ab v0.1.3) */
+  limit_detail: string | null;
 }
 
 export interface AreaSummary {
@@ -139,6 +142,7 @@ export function buildDataset(records: TrialRecord[], report: ReportData | null, 
       cost_sources: cost?.cost_sources ?? [],
       open_requests: cost?.open_requests ?? 0,
       reasoning_exhausted: cost?.reasoning_exhausted ?? 0,
+      limit_detail: r.status === "limit_stopped" && cost?.limit_stop && (r.reason ?? "").includes(cost.limit_stop.code) ? limitStopDetail(cost.limit_stop) : null,
     };
   });
 
@@ -194,6 +198,7 @@ const SUMMARY_COLUMNS: Array<[string, (r: ResultRow) => unknown]> = [
   ["open_requests", (r) => r.open_requests],
   ["reasoning_exhausted", (r) => r.reasoning_exhausted],
   ["reason", (r) => r.reason],
+  ["limit_detail", (r) => r.limit_detail],
 ];
 
 function csvCell(v: unknown): string {
