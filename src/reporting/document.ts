@@ -66,7 +66,7 @@ function tableHead(d: DocumentInput): string[] {
 export function tableRow(r: ResultRow): string[] {
   return [
     `${r.task_id} · ${r.title}${r.attempt > 1 ? ` (Versuch ${r.attempt})` : ""}`,
-    r.status_label + (r.reason && r.status !== "passed" ? ` (${r.reason})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : ""),
+    r.status_label + (r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : ""),
     r.review_status ? (REVIEW_LABELS[r.review_status] ?? r.review_status) + (r.human_score !== null ? `: ${dePoints(r.human_score)}, ${r.human_pass ? "bestanden" : "nicht bestanden"}` : "") : "–",
     scoreCell(r),
     judgeCell(r, 0),
@@ -83,15 +83,24 @@ export function reasoningExhaustedNote(n: number): string {
   return n === 1 ? "1 Antwort nur Reasoning, abgeschnitten" : `${n} Antworten nur Reasoning, abgeschnitten`;
 }
 
-/** Schätzregel der Kandidaten-Inputtokens vor jedem Request (Konzept 7.4 Punkt 2, Aufschlag ab v0.1.2) */
+/** Hinweis im Bericht, wenn die inkrementelle Schätzung entschied (v0.1.3, nur --dev) */
+export const ESTIMATE_TEST_MODE = "Prüfmodus, nicht veröffentlichbar";
+
+/** Schätzregel der Kandidaten-Inputtokens vor jedem Request (Konzept 7.4 Punkt 2, Aufschlag ab v0.1.2, Schattenbetrieb ab v0.1.3) */
 export function inputEstimateText(t: TokenizerManifest | undefined): string {
   if (!t) return "nicht im Laufdatensatz erfasst";
   const f = t.candidate.factor.toFixed(2).replace(".", ",");
   const offset = t.candidate.offset ?? 0;
-  const rule = offset > 0
+  const full = offset > 0
     ? `Referenz × ${f} + ${offset.toLocaleString("de-DE")} Token je Request (Aufschlag, Ergänzung zu Konzept 7.4)`
     : `Referenz × ${f}`;
-  return `${rule}${t.candidate.provisional ? ", Faktor vorläufig (nicht kalibriert)" : ""}; eine Unterschätzung stoppt das Experiment`;
+  const provisional = t.candidate.provisional ? ", Faktor vorläufig (nicht kalibriert)" : "";
+  const stop = "eine Unterschätzung der entscheidenden Schätzung stoppt das Experiment";
+  if (t.estimate_gate === "incremental") {
+    return `${ESTIMATE_TEST_MODE}: entscheidend ist die inkrementelle Schätzung (Folge-Request: nativer Input und Output des vorherigen Requests + Referenz der neuen Nachrichten × ${f}; sonst ${full})${provisional}; die volle Schätzung wird nur protokolliert; ${stop}`;
+  }
+  const shadow = t.incremental_shadow ? "; zusätzlich wird eine inkrementelle Schätzung ohne Einfluss protokolliert (Schattenbetrieb)" : "";
+  return `${full}${provisional}${shadow}; ${t.incremental_shadow ? stop : "eine Unterschätzung stoppt das Experiment"}`;
 }
 
 /** Wie verbindlich der Reasoning-Deckel war (Befund C.6, 2026-11-25) */

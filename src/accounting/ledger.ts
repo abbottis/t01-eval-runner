@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import type { EstimateGate, EstimateReason } from "./incremental-estimate.ts";
 import { eurLimitToNanoUsd } from "./money.ts";
 import type { CostSource, NormalizedUsage } from "./usage.ts";
 
@@ -70,6 +71,25 @@ export interface ReserveInput {
   tokenizer_offset?: number;
   /** Verlauf im Request (Abnahmetest 37): Assistant-Nachrichten und davon solche mit `reasoning_details`. */
   history?: { assistant: number; with_reasoning_details: number };
+  /** Beide Schätzungen und ihre Teile (v0.1.3); `est_input_tokens` ist die entscheidende. */
+  estimate?: EstimateDetail;
+}
+
+/** Schätzungen eines Requests (v0.1.3, Schattenbetrieb der inkrementellen Inputschätzung). */
+export interface EstimateDetail {
+  /** Volle Schätzung: Referenz × Faktor + Aufschlag (Regel bis v0.1.2) */
+  est_full: number;
+  /** Inkrementelle Schätzung; bei Rückfall gleich der vollen */
+  est_incremental: number;
+  /** Welche Regel die inkrementelle Schätzung ergab */
+  method: "full" | "incremental";
+  reason: EstimateReason;
+  base_request_id: string | null;
+  base_input_tokens: number | null;
+  base_output_tokens: number | null;
+  new_ref_tokens: number | null;
+  /** Welche Schätzung über Reservierung und Inputlimit entschied */
+  gate: EstimateGate;
 }
 
 export interface RequestRow {
@@ -110,6 +130,19 @@ export interface RequestRow {
   response_reasoning_details: number | null;
   /** Anbieter laut Antwort (`provider`), Beleg für die feste Route; null, wenn die Antwort keinen nennt. */
   upstream_provider: string | null;
+  /** Ab v0.1.3, sonst null: volle und inkrementelle Schätzung, Methode, Grund, Basis, Gate (siehe EstimateDetail) */
+  est_full: number | null;
+  est_incremental: number | null;
+  estimate_method: "full" | "incremental" | null;
+  estimate_reason: EstimateReason | null;
+  base_request_id: string | null;
+  base_input_tokens: number | null;
+  base_output_tokens: number | null;
+  new_ref_tokens: number | null;
+  estimate_gate: EstimateGate | null;
+  /** Nativer Input über der jeweiligen Schätzung (1/0); null bis zur Abrechnung oder ohne Schätzung */
+  underestimated_full: number | null;
+  underestimated_incremental: number | null;
   started_ms: number;
   finished_ms: number | null;
 }
@@ -128,6 +161,59 @@ export interface ExperimentRow {
 }
 
 export type HaltKind = "provider";
+
+/**
+ * Abgelehnte Reservierung (v0.1.3): Mit diesen Werten ist jede Ablehnung aus dem Kostenbuch nachrechenbar.
+ * `used_input_tokens` ist der Wert, mit dem entschieden wurde (nativ, bei offenen Requests deren Schätzung);
+ * `used_input_native` zählt nur abgerechnete Requests.
+ */
+export interface RejectionRow {
+  rejection_id: number;
+  experiment_id: string | null;
+  run_id: string | null;
+  trial_id: string;
+  task_id: string | null;
+  stage_id: string | null;
+  role: string | null;
+  code: string;
+  message: string;
+  est_input_tokens: number | null;
+  est_full: number | null;
+  est_incremental: number | null;
+  estimate_method: string | null;
+  estimate_reason: string | null;
+  estimate_gate: string | null;
+  base_request_id: string | null;
+  base_input_tokens: number | null;
+  base_output_tokens: number | null;
+  tokenizer_factor: number | null;
+  new_ref_tokens: number | null;
+  /** Für diesen Request verlangter Outputrahmen (max_tokens nach Kappung) */
+  requested_output_tokens: number | null;
+  reserved_nano: number | null;
+  used_requests: number | null;
+  open_requests: number | null;
+  used_input_tokens: number | null;
+  used_input_native: number | null;
+  used_output_tokens: number | null;
+  max_requests: number | null;
+  max_input_tokens: number | null;
+  max_output_tokens: number | null;
+  rejected_ms: number;
+}
+
+export interface RejectionInput {
+  trial_id: string;
+  stage_id: string | null;
+  code: string;
+  message: string;
+  est_input_tokens: number | null;
+  requested_output_tokens: number | null;
+  reserved_nano: number | null;
+  tokenizer_factor?: number | null;
+  estimate?: EstimateDetail;
+  now_ms: number;
+}
 
 /** HTTP-Status des Providers, die den Zugang selbst betreffen (Schlüssel, Guthaben, Sperre): Lauf abbrechen. */
 export const PROVIDER_ACCESS_STATUSES: readonly number[] = [401, 402, 403];
@@ -195,13 +281,65 @@ CREATE TABLE IF NOT EXISTS requests (
   history_reasoning_details INTEGER,
   response_reasoning_details INTEGER,
   upstream_provider TEXT,
+  est_full INTEGER,
+  est_incremental INTEGER,
+  estimate_method TEXT,
+  estimate_reason TEXT,
+  base_request_id TEXT,
+  base_input_tokens INTEGER,
+  base_output_tokens INTEGER,
+  new_ref_tokens INTEGER,
+  estimate_gate TEXT,
+  underestimated_full INTEGER,
+  underestimated_incremental INTEGER,
   started_ms INTEGER NOT NULL,
   finished_ms INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS requests_generation ON requests(generation_id) WHERE generation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS requests_trial ON requests(trial_id);
 CREATE INDEX IF NOT EXISTS requests_experiment ON requests(experiment_id, role);
+CREATE TABLE IF NOT EXISTS rejections (
+  rejection_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  experiment_id TEXT,
+  run_id TEXT,
+  trial_id TEXT NOT NULL,
+  task_id TEXT,
+  stage_id TEXT,
+  role TEXT,
+  code TEXT NOT NULL,
+  message TEXT NOT NULL,
+  est_input_tokens INTEGER,
+  est_full INTEGER,
+  est_incremental INTEGER,
+  estimate_method TEXT,
+  estimate_reason TEXT,
+  estimate_gate TEXT,
+  base_request_id TEXT,
+  base_input_tokens INTEGER,
+  base_output_tokens INTEGER,
+  tokenizer_factor REAL,
+  new_ref_tokens INTEGER,
+  requested_output_tokens INTEGER,
+  reserved_nano INTEGER,
+  used_requests INTEGER,
+  open_requests INTEGER,
+  used_input_tokens INTEGER,
+  used_input_native INTEGER,
+  used_output_tokens INTEGER,
+  max_requests INTEGER,
+  max_input_tokens INTEGER,
+  max_output_tokens INTEGER,
+  rejected_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rejections_experiment ON rejections(experiment_id, trial_id);
 `;
+
+/** Spalten der inkrementellen Schätzung (v0.1.3); ältere Kostenbücher werden beim Öffnen ergänzt. */
+const ESTIMATE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ["est_full", "INTEGER"], ["est_incremental", "INTEGER"], ["estimate_method", "TEXT"], ["estimate_reason", "TEXT"],
+  ["base_request_id", "TEXT"], ["base_input_tokens", "INTEGER"], ["base_output_tokens", "INTEGER"], ["new_ref_tokens", "INTEGER"],
+  ["estimate_gate", "TEXT"], ["underestimated_full", "INTEGER"], ["underestimated_incremental", "INTEGER"],
+];
 
 /** Betrag, der für einen Request gegen das Budget zählt: abgerechnet, sonst reserviert. */
 const COMMITTED = "COALESCE(cost_nano, reserved_nano)";
@@ -224,6 +362,10 @@ export class Ledger {
     if (!reqCols.has("tokenizer_offset")) this.db.exec("ALTER TABLE requests ADD COLUMN tokenizer_offset INTEGER");
     // Kostenbücher vor Verlaufs- und Anbieterspalten (bis 2411dd4)
     for (const [col, type] of [["history_assistant", "INTEGER"], ["history_reasoning_details", "INTEGER"], ["response_reasoning_details", "INTEGER"], ["upstream_provider", "TEXT"]] as const) {
+      if (!reqCols.has(col)) this.db.exec(`ALTER TABLE requests ADD COLUMN ${col} ${type}`);
+    }
+    // Kostenbücher vor der inkrementellen Schätzung (bis v0.1.2); die Tabelle rejections legt SCHEMA an
+    for (const [col, type] of ESTIMATE_COLUMNS) {
       if (!reqCols.has(col)) this.db.exec(`ALTER TABLE requests ADD COLUMN ${col} ${type}`);
     }
   }
@@ -300,28 +442,30 @@ export class Ledger {
    */
   reserve(r: ReserveInput): ReserveResult {
     return this.tx(() => {
+      // Jede Ablehnung mit allen Entscheidungswerten in `rejections` (v0.1.3), innerhalb derselben Transaktion
+      const reject = (code: RejectCode, message: string) => {
+        this.insertRejection({
+          trial_id: r.trial_id, stage_id: r.stage_id, code, message, est_input_tokens: r.est_input_tokens,
+          requested_output_tokens: r.max_output_tokens, reserved_nano: r.reserved_nano, tokenizer_factor: r.tokenizer_factor ?? null,
+          ...(r.estimate ? { estimate: r.estimate } : {}), now_ms: r.now_ms,
+        });
+        return { ok: false, code, message } as const;
+      };
       const t = this.getTrial(r.trial_id);
-      if (!t) return { ok: false, code: "unknown_trial", message: `Trial ${r.trial_id} unbekannt` } as const;
+      if (!t) return reject("unknown_trial", `Trial ${r.trial_id} unbekannt`);
       const e = this.getExperiment(t.experiment_id)!;
-      if (e.halted_reason) return { ok: false, code: "experiment_halted", message: e.halted_reason } as const;
-      if (r.now_ms >= t.deadline_ms) return { ok: false, code: "deadline", message: "Bearbeitungszeit des Trials abgelaufen" } as const;
+      if (e.halted_reason) return reject("experiment_halted", e.halted_reason);
+      if (r.now_ms >= t.deadline_ms) return reject("deadline", "Bearbeitungszeit des Trials abgelaufen");
 
-      const used = this.db
-        .prepare(
-          `SELECT COUNT(*) AS n,
-                  COALESCE(SUM(COALESCE(input_tokens, est_input_tokens)), 0) AS inp,
-                  COALESCE(SUM(COALESCE(output_tokens, max_output_tokens)), 0) AS outp
-           FROM requests WHERE trial_id = ?`,
-        )
-        .get(r.trial_id) as { n: number; inp: number; outp: number };
+      const used = this.trialUsage(r.trial_id);
       if (used.n >= t.max_requests) {
-        return { ok: false, code: "request_limit", message: `Requestlimit ${t.max_requests} erreicht` } as const;
+        return reject("request_limit", `Requestlimit ${t.max_requests} erreicht`);
       }
       if (used.inp + r.est_input_tokens > t.max_input_tokens) {
-        return { ok: false, code: "input_limit", message: `Inputlimit ${t.max_input_tokens} würde überschritten` } as const;
+        return reject("input_limit", `Inputlimit ${t.max_input_tokens} würde überschritten`);
       }
       if (used.outp + r.max_output_tokens > t.max_output_tokens) {
-        return { ok: false, code: "output_limit", message: `Outputlimit ${t.max_output_tokens} würde überschritten` } as const;
+        return reject("output_limit", `Outputlimit ${t.max_output_tokens} würde überschritten`);
       }
 
       const roleLimit = { candidate: e.candidate_limit_nano, judge: e.judge_limit_nano, setup: e.setup_limit_nano }[t.role];
@@ -329,13 +473,13 @@ export class Ledger {
         .prepare(`SELECT COALESCE(SUM(${COMMITTED}), 0) AS v FROM requests WHERE experiment_id = ? AND role = ?`)
         .get(t.experiment_id, t.role) as { v: number };
       if (spentRole.v + r.reserved_nano > roleLimit) {
-        return { ok: false, code: "budget_role", message: `Teilbudget ${t.role} reicht nicht für diesen Request` } as const;
+        return reject("budget_role", `Teilbudget ${t.role} reicht nicht für diesen Request`);
       }
       const spentTotal = this.db
         .prepare(`SELECT COALESCE(SUM(${COMMITTED}), 0) AS v FROM requests WHERE experiment_id = ?`)
         .get(t.experiment_id) as { v: number };
       if (spentTotal.v + r.reserved_nano > e.total_limit_nano) {
-        return { ok: false, code: "budget_total", message: "Gesamtbudget reicht nicht für diesen Request" } as const;
+        return reject("budget_total", "Gesamtbudget reicht nicht für diesen Request");
       }
 
       const request_id = randomUUID();
@@ -343,8 +487,10 @@ export class Ledger {
         .prepare(
           `INSERT INTO requests (request_id, experiment_id, run_id, trial_id, task_id, stage_id, role, model, status,
              est_input_tokens, max_output_tokens, reserved_nano, dropped_params, ref_input_tokens, tokenizer_factor,
-             tokenizer_offset, history_assistant, history_reasoning_details, started_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             tokenizer_offset, history_assistant, history_reasoning_details,
+             est_full, est_incremental, estimate_method, estimate_reason, base_request_id, base_input_tokens, base_output_tokens,
+             new_ref_tokens, estimate_gate, started_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           request_id,
@@ -364,10 +510,65 @@ export class Ledger {
           r.tokenizer_offset ?? null,
           r.history?.assistant ?? null,
           r.history?.with_reasoning_details ?? null,
+          r.estimate?.est_full ?? null,
+          r.estimate?.est_incremental ?? null,
+          r.estimate?.method ?? null,
+          r.estimate?.reason ?? null,
+          r.estimate?.base_request_id ?? null,
+          r.estimate?.base_input_tokens ?? null,
+          r.estimate?.base_output_tokens ?? null,
+          r.estimate?.new_ref_tokens ?? null,
+          r.estimate?.gate ?? null,
           r.now_ms,
         );
       return { ok: true, request_id } as const;
     });
+  }
+
+  /** Stand des Trials, mit dem `reserve` entscheidet: Requests, Input (nativ, sonst Schätzung), Output (nativ, sonst Rahmen). */
+  private trialUsage(trialId: string): { n: number; inp: number; outp: number; native_inp: number; open: number } {
+    return this.db
+      .prepare(
+        `SELECT COUNT(*) AS n,
+                COALESCE(SUM(COALESCE(input_tokens, est_input_tokens)), 0) AS inp,
+                COALESCE(SUM(COALESCE(output_tokens, max_output_tokens)), 0) AS outp,
+                COALESCE(SUM(CASE WHEN status = 'settled' THEN input_tokens ELSE 0 END), 0) AS native_inp,
+                COALESCE(SUM(CASE WHEN status = 'settled' THEN 0 ELSE 1 END), 0) AS open
+         FROM requests WHERE trial_id = ?`,
+      )
+      .get(trialId) as { n: number; inp: number; outp: number; native_inp: number; open: number };
+  }
+
+  private insertRejection(x: RejectionInput): void {
+    const t = this.getTrial(x.trial_id);
+    const u = t ? this.trialUsage(x.trial_id) : null;
+    const est = x.estimate;
+    this.db
+      .prepare(
+        `INSERT INTO rejections (experiment_id, run_id, trial_id, task_id, stage_id, role, code, message, est_input_tokens, est_full,
+           est_incremental, estimate_method, estimate_reason, estimate_gate, base_request_id, base_input_tokens, base_output_tokens, tokenizer_factor,
+           new_ref_tokens, requested_output_tokens, reserved_nano, used_requests, open_requests, used_input_tokens, used_input_native, used_output_tokens,
+           max_requests, max_input_tokens, max_output_tokens, rejected_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        t?.experiment_id ?? null, t?.run_id ?? null, x.trial_id, t?.task_id ?? null, x.stage_id, t?.role ?? null, x.code, x.message,
+        x.est_input_tokens, est?.est_full ?? null, est?.est_incremental ?? null, est?.method ?? null, est?.reason ?? null, est?.gate ?? null,
+        est?.base_request_id ?? null, est?.base_input_tokens ?? null, est?.base_output_tokens ?? null, x.tokenizer_factor ?? null, est?.new_ref_tokens ?? null, x.requested_output_tokens, x.reserved_nano,
+        u?.n ?? null, u?.open ?? null, u?.inp ?? null, u?.native_inp ?? null, u?.outp ?? null,
+        t?.max_requests ?? null, t?.max_input_tokens ?? null, t?.max_output_tokens ?? null, x.now_ms,
+      );
+  }
+
+  /** Ablehnung außerhalb von `reserve` (Proxy: Outputrahmen schon vor der Reservierung ausgeschöpft). */
+  recordRejection(x: RejectionInput): void {
+    this.tx(() => this.insertRejection(x));
+  }
+
+  listRejections(experimentId: string): RejectionRow[] {
+    return this.db
+      .prepare("SELECT * FROM rejections WHERE experiment_id = ? ORDER BY rejected_ms, rejection_id")
+      .all(experimentId) as unknown as RejectionRow[];
   }
 
   /**
@@ -385,11 +586,15 @@ export class Ledger {
       if (!row || row.status === "settled") return false;
       if (s.generation_id) this.assertGenerationFree(s.generation_id, requestId);
       const under = s.usage.input_tokens > row.est_input_tokens ? 1 : 0;
+      // Beide Regeln protokollieren (v0.1.3); den Stopp löst nur die entscheidende Schätzung (est_input_tokens) aus
+      const underFull = row.est_full === null ? null : s.usage.input_tokens > row.est_full ? 1 : 0;
+      const underIncr = row.est_incremental === null ? null : s.usage.input_tokens > row.est_incremental ? 1 : 0;
       this.db
         .prepare(
           `UPDATE requests SET status = 'settled', generation_id = COALESCE(?, generation_id),
              input_tokens = ?, output_tokens = ?, reasoning_tokens = ?, cached_input_tokens = ?,
-             cost_nano = ?, cost_source = ?, input_underestimated = ?, raw_usage = ?, finished_ms = ?
+             cost_nano = ?, cost_source = ?, input_underestimated = ?, raw_usage = ?, finished_ms = ?,
+             underestimated_full = ?, underestimated_incremental = ?
            WHERE request_id = ? AND status IN ('reserved','pending')`,
         )
         .run(
@@ -403,6 +608,8 @@ export class Ledger {
           under,
           JSON.stringify(s.raw_usage ?? null),
           s.now_ms,
+          underFull,
+          underIncr,
           requestId,
         );
       if (under) {

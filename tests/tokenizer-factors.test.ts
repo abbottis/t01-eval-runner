@@ -23,13 +23,19 @@ afterEach(async () => {
 const REF = referenceInputTokens(MSG);
 const json = (id: string, prompt: number) => ({ kind: "json" as const, id, usage: { prompt_tokens: prompt, completion_tokens: 2, total_tokens: prompt + 2 } });
 
+/** Spalten der inkrementellen Schätzung (v0.1.3) wie in Kostenbüchern bis v0.1.2 */
+const NO_ESTIMATE = {
+  est_full: null, est_incremental: null, estimate_method: null, estimate_reason: null, base_request_id: null, base_input_tokens: null,
+  base_output_tokens: null, new_ref_tokens: null, estimate_gate: null, underestimated_full: null, underestimated_incremental: null,
+} as const;
+
 function row(over: Partial<RequestRow>): RequestRow {
   return {
     request_id: "r", experiment_id: "e", run_id: "run", trial_id: "t", task_id: "A1", stage_id: null, role: "candidate", model: "m/a",
     status: "settled", est_input_tokens: 150, max_output_tokens: 10, reserved_nano: 1, generation_id: "g", input_tokens: 120, output_tokens: 2,
     reasoning_tokens: null, cached_input_tokens: null, cost_nano: 1, cost_source: "measured", input_underestimated: 0, reconcile_attempts: 0,
     error: null, dropped_params: null, ref_input_tokens: 100, tokenizer_factor: 1.5, tokenizer_offset: null, history_assistant: null, history_reasoning_details: null,
-    response_reasoning_details: null, upstream_provider: null, started_ms: 0, finished_ms: 1, ...over,
+    response_reasoning_details: null, upstream_provider: null, ...NO_ESTIMATE, started_ms: 0, finished_ms: 1, ...over,
   };
 }
 

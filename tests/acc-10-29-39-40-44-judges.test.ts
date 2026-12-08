@@ -422,6 +422,8 @@ describe("Screen mit Judge-Paar (simuliert)", () => {
         { model: "familie-b/judge-b", factor: 1.5, source: "fallback" },
       ],
       judge_table_version: "test-1",
+      estimate_gate: "full",
+      incremental_shadow: true,
     });
   });
 

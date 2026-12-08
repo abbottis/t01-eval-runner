@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CriterionResult, CriticalFlag, FxRate, RoutePrice, TaskEntry, TrialStatus } from "../../contracts/index.ts";
+import type { EstimateGate } from "../accounting/incremental-estimate.ts";
 import { Ledger } from "../accounting/ledger.ts";
 import { JUDGE_TOKENIZER_FACTORS, judgeTokenizerFactor } from "../accounting/tokenizer-factors.ts";
 import { checkGenerations, type GenerationCheckResult } from "../accounting/generation-check.ts";
@@ -168,6 +169,8 @@ export interface ScreenOptions {
   reconcileSleep?: (ms: number) => Promise<void>;
   /** Stichprobenabgleich gegen /generation nach dem Lauf; Standard an (SPEC 10). */
   generationCheck?: boolean;
+  /** Entscheidende Inputschätzung (v0.1.3); Standard `full`. `incremental` nur für Prüfläufe mit --dev (eval-run prüft das). */
+  estimateGate?: EstimateGate;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -236,6 +239,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       price: opts.price!,
       tokenizerFactor: opts.profile.tokenizerFactor,
       tokenizerOffset: opts.profile.tokenizerOffset,
+      estimateGate: opts.estimateGate ?? "full",
       thinking,
       now,
     });
@@ -429,6 +433,8 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
           candidate: { model: profile.model.id, factor: opts.profile.tokenizerFactor, offset: opts.profile.tokenizerOffset, provisional: opts.profile.tokenizerFactorProvisional },
           judges: pair && judgedTasks.length ? [...new Set(pair.judges.map((j) => j.model))].map(judgeFactor) : [],
           judge_table_version: judgeTable.version,
+          estimate_gate: opts.estimateGate ?? "full",
+          incremental_shadow: true,
         },
         judges: pair && judgedTasks.length ? { pair_id: pair.pair_id, pair_version: pair.pair_version, judges: pair.judges.map((j) => ({ judge_id: j.judge_id, model: j.model })) } : null,
         price: opts.price!,
