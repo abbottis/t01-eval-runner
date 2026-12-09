@@ -51,6 +51,15 @@ describe("Profil", () => {
     await expect(profileFrom((p) => (p.model.tokenizer_offset = 10.5))).rejects.toThrow(/tokenizer_offset/);
   });
 
+  it("Mindest-Output je Request fehlt → 0, gesetzt wird übernommen, ungültig abgelehnt (v0.1.4)", async () => {
+    const r = parseProfile(await readFile(EXAMPLE, "utf8"));
+    expect(r.profile.model.output_reserve_tokens).toBe(0);
+    expect(r.outputReserveTokens).toBe(0);
+    expect((await profileFrom((p) => (p.model.output_reserve_tokens = 36000))).outputReserveTokens).toBe(36000);
+    await expect(profileFrom((p) => (p.model.output_reserve_tokens = -1))).rejects.toThrow(/output_reserve_tokens/);
+    await expect(profileFrom((p) => (p.model.output_reserve_tokens = 10.5))).rejects.toThrow(/output_reserve_tokens/);
+  });
+
   it("lehnt Teilbudgets über dem Höchstwert ab", async () => {
     await expect(profileFrom((p) => (p.budget.candidate_max = 7))).rejects.toThrow(
       /Teilbudgets \(9.50\) überschreiten max_total \(9.00\)/,

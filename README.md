@@ -14,6 +14,7 @@ Die Testsuite (Aufgaben, Quellen, Rubriken, Referenzen) liegt getrennt in `t01-p
 
 | Runner | Suite | Lockfile (package_sha256) | Geprüft |
 |---|---|---|---|
+| v0.1.4 | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | wie v0.1.3; neu: Mindest-Output der Kostenreservierung je Kandidatenrequest (`model.output_reserve_tokens`, Profile ohne das Feld wie v0.1.3), Kennzeichnung von Antworten über `max_tokens`, Trial über seinem Outputrahmen endet ohne Bewertung (`output_limit`) |
 | v0.1.3 | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | wie v0.1.2 (Schätzung, Reservierung, Limits unverändert); neu: inkrementelle Inputschätzung im Schattenbetrieb protokolliert, abgelehnte Reservierungen im Kostenbuch (`rejections`), Begründung von Limitabbrüchen im Bericht, `npm run estimate-report`; `--estimate-gate incremental` nur mit `--dev` |
 | v0.1.2 | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | wie v0.1.1; neu: optionaler Aufschlag je Request in der Inputschätzung (`model.tokenizer_offset`), Profile ohne das Feld verhalten sich wie v0.1.1 |
 | v0.1.1 (aadeb96) | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | `check:runner` der Suite und Laden im Lock-Modus gegen den `git archive`-Export des Suite-Tags |

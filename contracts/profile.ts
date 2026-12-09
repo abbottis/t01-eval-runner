@@ -26,6 +26,11 @@ export const ModelConfig = z.object({
   // + Aufschlag (Runner v0.1.2, Freigabe Tobias 2026-12-06 als Ergänzung zu Konzept 7.4). Für Routen, die je Request
   // eine feste Tokenmenge hinzufügen (z. B. xai: ca. 1.000). Fehlt das Feld, gilt 0 wie bis v0.1.1.
   tokenizer_offset: z.number().int().min(0).default(0),
+  // Mindest-Output in Token, den der Runner je Kandidatenrequest reserviert: Reservierung mit max(max_tokens, Wert)
+  // (Runner v0.1.4, Freigabe Tobias 2026-12-09). Für Routen, die max_tokens nicht einhalten, weil sie Reasoning nicht
+  // einrechnen (xai: bis 32.461 Output bei 12.000 max_tokens). Wert = größter gemessener Output × 1,1. Fehlt das
+  // Feld, gilt 0: Reservierung mit max_tokens wie bis v0.1.3.
+  output_reserve_tokens: z.number().int().min(0).default(0),
   // Feste Providerroute ohne Fallback (Konzept 3.1, 11.x: kein modellweiter Mindestpreis); Endpunkt-Tags aus
   // /models/<id>/endpoints, z. B. ["deepseek"]. Fehlt das Feld, verteilt OpenRouter frei und der Runner rechnet
   // mit dem Preis aus /models.

@@ -14,6 +14,8 @@ model:
   # thinking_effort: medium             # nur wenn die Route einen expliziten Effort braucht
   tokenizer_factor: null                # null = vorläufig 1,5; nach Kalibrierung >= 1,25
   # tokenizer_offset: 1000              # optional (ab v0.1.2): fester Aufschlag in Token je Request; Schätzung = Referenz × Faktor + Aufschlag; fehlt = 0
+  # output_reserve_tokens: 36000        # optional (ab v0.1.4): Mindest-Output je Request für die Kostenreservierung, für Routen,
+  #                                     # die max_tokens nicht einhalten (Reasoning ungebremst); fehlt = 0 = mit max_tokens reservieren
   # provider_order: [anbieter]          # feste Route ohne Fallback, Tag aus /models/<id>/endpoints (z. B. deepseek);
   #                                     # Preis dann aus diesem Endpunkt. Ohne Angabe wählt OpenRouter frei.
 

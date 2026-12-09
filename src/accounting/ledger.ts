@@ -73,6 +73,8 @@ export interface ReserveInput {
   history?: { assistant: number; with_reasoning_details: number };
   /** Beide Schätzungen und ihre Teile (v0.1.3); `est_input_tokens` ist die entscheidende. */
   estimate?: EstimateDetail;
+  /** Output, mit dem die Kosten reserviert wurden: max(max_tokens, Mindest-Output des Profils) (v0.1.4); fehlt = max_output_tokens. */
+  reserved_output_tokens?: number;
 }
 
 /** Schätzungen eines Requests (v0.1.3, Schattenbetrieb der inkrementellen Inputschätzung). */
@@ -143,6 +145,10 @@ export interface RequestRow {
   /** Nativer Input über der jeweiligen Schätzung (1/0); null bis zur Abrechnung oder ohne Schätzung */
   underestimated_full: number | null;
   underestimated_incremental: number | null;
+  /** Output, mit dem die Kosten reserviert wurden (ab v0.1.4, sonst null = max_output_tokens) */
+  reserved_output_tokens: number | null;
+  /** Abgerechneter Output über dem gesendeten max_tokens (1/0); null bis zur Abrechnung (ab v0.1.4) */
+  output_over_limit: number | null;
   started_ms: number;
   finished_ms: number | null;
 }
@@ -292,6 +298,8 @@ CREATE TABLE IF NOT EXISTS requests (
   estimate_gate TEXT,
   underestimated_full INTEGER,
   underestimated_incremental INTEGER,
+  reserved_output_tokens INTEGER,
+  output_over_limit INTEGER,
   started_ms INTEGER NOT NULL,
   finished_ms INTEGER
 );
@@ -339,7 +347,15 @@ const ESTIMATE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["est_full", "INTEGER"], ["est_incremental", "INTEGER"], ["estimate_method", "TEXT"], ["estimate_reason", "TEXT"],
   ["base_request_id", "TEXT"], ["base_input_tokens", "INTEGER"], ["base_output_tokens", "INTEGER"], ["new_ref_tokens", "INTEGER"],
   ["estimate_gate", "TEXT"], ["underestimated_full", "INTEGER"], ["underestimated_incremental", "INTEGER"],
+  // v0.1.4: Mindest-Output der Reservierung und Überlauf über max_tokens
+  ["reserved_output_tokens", "INTEGER"], ["output_over_limit", "INTEGER"],
 ];
+
+/**
+ * Abbruchgrund, wenn eine Route max_tokens nicht einhält und der Trial dadurch seinen Outputrahmen überschreitet
+ * (v0.1.4, Entscheidung Tobias 2026-12-08: Abbruch ohne Bewertung, gleiche Hülle für alle Modelle).
+ */
+export const OUTPUT_OVERRUN_REASON = "output_limit (Route überschritt max_tokens)";
 
 /** Betrag, der für einen Request gegen das Budget zählt: abgerechnet, sonst reserviert. */
 const COMMITTED = "COALESCE(cost_nano, reserved_nano)";
@@ -489,8 +505,8 @@ export class Ledger {
              est_input_tokens, max_output_tokens, reserved_nano, dropped_params, ref_input_tokens, tokenizer_factor,
              tokenizer_offset, history_assistant, history_reasoning_details,
              est_full, est_incremental, estimate_method, estimate_reason, base_request_id, base_input_tokens, base_output_tokens,
-             new_ref_tokens, estimate_gate, started_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             new_ref_tokens, estimate_gate, reserved_output_tokens, started_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           request_id,
@@ -519,6 +535,7 @@ export class Ledger {
           r.estimate?.base_output_tokens ?? null,
           r.estimate?.new_ref_tokens ?? null,
           r.estimate?.gate ?? null,
+          r.reserved_output_tokens ?? null,
           r.now_ms,
         );
       return { ok: true, request_id } as const;
@@ -560,6 +577,17 @@ export class Ledger {
       );
   }
 
+  /**
+   * Abgerechneter Output des Trials über seinem Outputrahmen (v0.1.4): nur möglich, wenn eine Route max_tokens nicht
+   * einhält. null, solange der Rahmen eingehalten ist. Offene Requests zählen mit ihrem max_tokens.
+   */
+  trialOutputOverrun(trialId: string): { used: number; max: number } | null {
+    const t = this.getTrial(trialId);
+    if (!t) return null;
+    const used = this.trialUsage(trialId).outp;
+    return used > t.max_output_tokens ? { used, max: t.max_output_tokens } : null;
+  }
+
   /** Ablehnung außerhalb von `reserve` (Proxy: Outputrahmen schon vor der Reservierung ausgeschöpft). */
   recordRejection(x: RejectionInput): void {
     this.tx(() => this.insertRejection(x));
@@ -594,7 +622,7 @@ export class Ledger {
           `UPDATE requests SET status = 'settled', generation_id = COALESCE(?, generation_id),
              input_tokens = ?, output_tokens = ?, reasoning_tokens = ?, cached_input_tokens = ?,
              cost_nano = ?, cost_source = ?, input_underestimated = ?, raw_usage = ?, finished_ms = ?,
-             underestimated_full = ?, underestimated_incremental = ?
+             underestimated_full = ?, underestimated_incremental = ?, output_over_limit = ?
            WHERE request_id = ? AND status IN ('reserved','pending')`,
         )
         .run(
@@ -610,6 +638,7 @@ export class Ledger {
           s.now_ms,
           underFull,
           underIncr,
+          s.usage.output_tokens > row.max_output_tokens ? 1 : 0,
           requestId,
         );
       if (under) {

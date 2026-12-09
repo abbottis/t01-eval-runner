@@ -66,7 +66,7 @@ function tableHead(d: DocumentInput): string[] {
 export function tableRow(r: ResultRow): string[] {
   return [
     `${r.task_id} · ${r.title}${r.attempt > 1 ? ` (Versuch ${r.attempt})` : ""}`,
-    r.status_label + (r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : ""),
+    r.status_label + (r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : "") + (r.output_over_limit > 0 ? `; ${outputOverLimitNote(r.output_over_limit)}` : ""),
     r.review_status ? (REVIEW_LABELS[r.review_status] ?? r.review_status) + (r.human_score !== null ? `: ${dePoints(r.human_score)}, ${r.human_pass ? "bestanden" : "nicht bestanden"}` : "") : "–",
     scoreCell(r),
     judgeCell(r, 0),
@@ -82,6 +82,19 @@ export function tableRow(r: ResultRow): string[] {
 export function reasoningExhaustedNote(n: number): string {
   return n === 1 ? "1 Antwort nur Reasoning, abgeschnitten" : `${n} Antworten nur Reasoning, abgeschnitten`;
 }
+
+export function outputOverLimitNote(n: number): string {
+  return n === 1 ? "1 Antwort über max_tokens" : `${n} Antworten über max_tokens`;
+}
+
+/** Ob die Kandidatenroute max_tokens einhielt und mit welchem Mindest-Output reserviert wurde (v0.1.4) */
+export function outputLimitText(overLimit: number, reserve: number | undefined): string {
+  const res = reserve && reserve > 0 ? `; Kosten je Request mit mindestens ${reserve.toLocaleString("de-DE")} Token Output reserviert (Profil)` : "";
+  if (overLimit === 0) return `in allen Antworten eingehalten${res}`;
+  return `${OUTPUT_OVER_LIMIT_WARNING}: ${outputOverLimitNote(overLimit)}${res}; überschreitet ein Trial dadurch seinen Outputrahmen, endet er ohne Bewertung als Abbruch (${OUTPUT_OVERRUN_LABEL})`;
+}
+export const OUTPUT_OVER_LIMIT_WARNING = "Route hält max_tokens nicht ein";
+const OUTPUT_OVERRUN_LABEL = "output_limit";
 
 /** Hinweis im Bericht, wenn die inkrementelle Schätzung entschied (v0.1.3, nur --dev) */
 export const ESTIMATE_TEST_MODE = "Prüfmodus, nicht veröffentlichbar";
@@ -158,6 +171,7 @@ function methodItems(d: DocumentInput): MethodItem[] {
     { label: "Profil", value: `${m.profile_id}, Modell ${m.model}, Zugang OpenRouter${m.route ? `, Route ${routeText(m.route)}` : ""}, Thinking ${thinking}` },
     { label: "Reasoning-Deckel", value: reasoningCapText(m.reasoning_cap?.control) },
     { label: "Inputschätzung", value: inputEstimateText(m.tokenizer) },
+    { label: "Outputgrenze max_tokens", value: outputLimitText(d.dataset.rows.reduce((a, r) => a + r.output_over_limit, 0), m.output_reserve_tokens) },
     { label: "Bewertung", value: `technische Kriterien deterministisch; semantische Kriterien: ${judges}. Der Mittelwert ist ein Rubrikwert, keine statistisch bestätigte Wahrheit.` },
     { label: "Trials", value: `geplant ${d.coverage.planned}, gestartet ${d.coverage.started}, abgeschlossen bewertet ${d.coverage.completed}, bestanden ${d.coverage.passed}, offene Bestehensurteile ${open}` },
     { label: "Abbruch", value: d.stopReason ?? "kein globaler Abbruch" },

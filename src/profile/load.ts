@@ -18,6 +18,8 @@ export interface ResolvedProfile {
   tokenizerFactor: number;
   /** Fester Aufschlag in Token je Request (Profil `model.tokenizer_offset`, Standard 0). */
   tokenizerOffset: number;
+  /** Mindest-Output je Kandidatenrequest für die Reservierung (Profil `model.output_reserve_tokens`, Standard 0). */
+  outputReserveTokens: number;
   /** true, solange kein kalibrierter Faktor gesetzt ist; der Bericht weist das aus. */
   tokenizerFactorProvisional: boolean;
 }
@@ -31,6 +33,7 @@ export function parseProfile(yamlText: string): ResolvedProfile {
     profile,
     tokenizerFactor: calibrated ?? PROVISIONAL_TOKENIZER_FACTOR,
     tokenizerOffset: profile.model.tokenizer_offset,
+    outputReserveTokens: profile.model.output_reserve_tokens,
     tokenizerFactorProvisional: calibrated === null,
   };
 }

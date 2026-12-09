@@ -81,7 +81,7 @@ describe("Offline-Bericht", () => {
 
     const md = await readFile(files1[2]!, "utf8");
     expect(md).toContain("Release v0.0.1");
-    expect(md).toContain("| t-open | A2 | candidate | limit_stopped | 1 | unbekannt | unbekannt | unbekannt | 0 | unbekannt | 1 | pending |");
+    expect(md).toContain("| t-open | A2 | candidate | limit_stopped | 1 | unbekannt | unbekannt | unbekannt | 0 | 0 | unbekannt | 1 | pending |");
 
     const csv = (await readFile(files1[1]!, "utf8")).trim().split("\n");
     expect(csv).toHaveLength(3); // Kopf + zwei Requests

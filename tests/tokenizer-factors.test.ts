@@ -27,6 +27,7 @@ const json = (id: string, prompt: number) => ({ kind: "json" as const, id, usage
 const NO_ESTIMATE = {
   est_full: null, est_incremental: null, estimate_method: null, estimate_reason: null, base_request_id: null, base_input_tokens: null,
   base_output_tokens: null, new_ref_tokens: null, estimate_gate: null, underestimated_full: null, underestimated_incremental: null,
+  reserved_output_tokens: null, output_over_limit: null,
 } as const;
 
 function row(over: Partial<RequestRow>): RequestRow {

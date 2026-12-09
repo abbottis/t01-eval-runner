@@ -328,7 +328,7 @@ describe("Abgelehnte Reservierungen und Bericht", () => {
     const { h } = await inputLimitRun();
     const report = buildReport(h.ledger, h.experimentId, {} as RunManifest, {});
     expect(renderRequestsCsv(report).split("\n")[0]).toContain(
-      "est_full,est_incremental,estimate_method,estimate_reason,base_request_id,base_input_tokens,base_output_tokens,new_ref_tokens,estimate_gate,underestimated_full,underestimated_incremental",
+      "est_full,est_incremental,estimate_method,estimate_reason,base_request_id,base_input_tokens,base_output_tokens,new_ref_tokens,estimate_gate,underestimated_full,underestimated_incremental,reserved_output_tokens,output_over_limit",
     );
     const rej = renderRejectionsCsv(report).trim().split("\n");
     expect(rej).toHaveLength(2);
@@ -375,7 +375,7 @@ describe("Kostenbuch-Migration und estimate-report", () => {
       VALUES ('r1', 'alt', 'run', 't', 'A1', 'candidate', 'm/a', 'settled', 150, 10, 1, 0);`);
     db.close();
     const ledger = new Ledger(path);
-    expect(ledger.getRequest("r1")).toMatchObject({ est_full: null, est_incremental: null, estimate_method: null, estimate_gate: null, underestimated_incremental: null });
+    expect(ledger.getRequest("r1")).toMatchObject({ est_full: null, est_incremental: null, estimate_method: null, estimate_gate: null, underestimated_incremental: null, reserved_output_tokens: null, output_over_limit: null });
     expect(ledger.listRejections("alt")).toEqual([]);
     ledger.close();
   });
