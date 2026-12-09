@@ -1,4 +1,5 @@
 import type { TaskEntry, TrialStatus } from "../../contracts/index.ts";
+import { OUTPUT_OVERRUN_REASON } from "../accounting/ledger.ts";
 import type { TrialRecord } from "../controller/screen.ts";
 import { limitStopDetail } from "./estimate-comparison.ts";
 import type { ReportData } from "./report.ts";
@@ -66,6 +67,8 @@ export interface ResultRow {
   reasoning_exhausted: number;
   /** Begründung eines Limitabbruchs aus dem Kostenbuch, z. B. verbrauchter Input, Schätzung, Methode (ab v0.1.3) */
   limit_detail: string | null;
+  /** Antworten mit Output über dem gesendeten max_tokens (Route hält die Grenze nicht ein, ab v0.1.4) */
+  output_over_limit: number;
 }
 
 export interface AreaSummary {
@@ -142,7 +145,12 @@ export function buildDataset(records: TrialRecord[], report: ReportData | null, 
       cost_sources: cost?.cost_sources ?? [],
       open_requests: cost?.open_requests ?? 0,
       reasoning_exhausted: cost?.reasoning_exhausted ?? 0,
-      limit_detail: r.status === "limit_stopped" && cost?.limit_stop && (r.reason ?? "").includes(cost.limit_stop.code) ? limitStopDetail(cost.limit_stop) : null,
+      // Überlauf über die Trialhülle trägt seine Zahlen schon im Grund; die nachfolgende Ablehnung wäre doppelt
+      limit_detail:
+        r.status === "limit_stopped" && cost?.limit_stop && (r.reason ?? "").includes(cost.limit_stop.code) && !(r.reason ?? "").startsWith(OUTPUT_OVERRUN_REASON)
+          ? limitStopDetail(cost.limit_stop)
+          : null,
+      output_over_limit: cost?.output_over_limit ?? 0,
     };
   });
 
@@ -199,6 +207,7 @@ const SUMMARY_COLUMNS: Array<[string, (r: ResultRow) => unknown]> = [
   ["reasoning_exhausted", (r) => r.reasoning_exhausted],
   ["reason", (r) => r.reason],
   ["limit_detail", (r) => r.limit_detail],
+  ["output_over_limit", (r) => r.output_over_limit],
 ];
 
 function csvCell(v: unknown): string {

@@ -5,7 +5,7 @@ import type { ScreenResult } from "../controller/screen.ts";
 import { buildCharts, type ChartDef, chartTexts, renderPng, renderSvg, specJson } from "./charts.ts";
 import { checkEmbeddedFont, checkOffline, markdownImages, type OfflineCheck } from "./checks.ts";
 import { buildDataset, renderSummaryCsv, type ResultDataset, type TaskInfo } from "./dataset.ts";
-import { type DocumentInput, reasoningCapText, renderFullMarkdown, renderHtml } from "./document.ts";
+import { type DocumentInput, OUTPUT_OVER_LIMIT_WARNING, outputOverLimitNote, reasoningCapText, renderFullMarkdown, renderHtml } from "./document.ts";
 import { missingGlyphs, parseGlyphWidths } from "./font-metrics.ts";
 import { FONT_FAMILY, FONT_FILES, loadFonts } from "./fonts.ts";
 import { type ReportData, renderRejectionsCsv, renderRequestsCsv } from "./report.ts";
@@ -173,6 +173,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const completed = rows.filter((r) => ["passed", "failed", "pending_review"].includes(r.status)).length;
   const openCost = rows.some((r) => r.open_requests > 0) || report.budget.total.open_usd > 0;
   const exhausted = rows.filter((r) => r.reasoning_exhausted > 0);
+  const overLimit = rows.filter((r) => r.output_over_limit > 0);
   const warnings = [
     "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
     ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
@@ -184,6 +185,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     ...(m.route && m.route.provider_order === null ? ["Kandidatenroute nicht festgelegt: OpenRouter wählt den Anbieter, Preis aus /models"] : []),
     ...(m.reasoning_cap && (m.reasoning_cap.control === "effort" || m.reasoning_cap.control === "unknown") ? [`Reasoning-Deckel nicht verbindlich: ${reasoningCapText(m.reasoning_cap.control)}`] : []),
     ...(exhausted.length ? [`${exhausted.reduce((a, r) => a + r.reasoning_exhausted, 0)} Kandidatenantwort(en) bestanden nur aus Reasoning und wurden abgeschnitten (${[...new Set(exhausted.map((r) => r.task_id))].join(", ")})`] : []),
+    ...(overLimit.length ? [`${OUTPUT_OVER_LIMIT_WARNING}: ${outputOverLimitNote(overLimit.reduce((a, r) => a + r.output_over_limit, 0))} (${[...new Set(overLimit.map((r) => r.task_id))].join(", ")})`] : []),
     ...(renderError ? [`Grafiken nicht erzeugt: ${renderError}`] : []),
   ];
   const files = [...written.entries()]

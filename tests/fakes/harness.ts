@@ -37,7 +37,7 @@ export interface Harness {
 
 let trialSeq = 0;
 
-export async function createHarness(opts: { budgetEur?: Partial<{ candidate: number; judge: number; setup: number; max_total: number }>; now?: () => number; tokenizerFactor?: number; tokenizerOffset?: number; thinking?: ThinkingPolicy; estimateGate?: EstimateGate } = {}): Promise<Harness> {
+export async function createHarness(opts: { budgetEur?: Partial<{ candidate: number; judge: number; setup: number; max_total: number }>; now?: () => number; tokenizerFactor?: number; tokenizerOffset?: number; thinking?: ThinkingPolicy; estimateGate?: EstimateGate; outputReserveTokens?: number } = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), "t01-"));
   const ledgerPath = join(dir, "ledger.sqlite");
   const ledger = new Ledger(ledgerPath);
@@ -57,6 +57,7 @@ export async function createHarness(opts: { budgetEur?: Partial<{ candidate: num
     tokenizerFactor: opts.tokenizerFactor ?? 1.5,
     ...(opts.tokenizerOffset !== undefined ? { tokenizerOffset: opts.tokenizerOffset } : {}),
     ...(opts.estimateGate ? { estimateGate: opts.estimateGate } : {}),
+    ...(opts.outputReserveTokens !== undefined ? { outputReserveTokens: opts.outputReserveTokens } : {}),
     ...(opts.now ? { now: opts.now } : {}),
     ...(opts.thinking ? { thinking: opts.thinking } : {}),
   });

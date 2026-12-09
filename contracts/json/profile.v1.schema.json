@@ -64,6 +64,12 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "output_reserve_tokens": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "provider_order": {
           "minItems": 1,
           "type": "array",
@@ -77,7 +83,8 @@
         "id",
         "thinking",
         "tokenizer_factor",
-        "tokenizer_offset"
+        "tokenizer_offset",
+        "output_reserve_tokens"
       ],
       "additionalProperties": false
     },

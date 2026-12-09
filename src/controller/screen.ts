@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CriterionResult, CriticalFlag, FxRate, RoutePrice, TaskEntry, TrialStatus } from "../../contracts/index.ts";
 import type { EstimateGate } from "../accounting/incremental-estimate.ts";
-import { Ledger } from "../accounting/ledger.ts";
+import { Ledger, OUTPUT_OVERRUN_REASON } from "../accounting/ledger.ts";
 import { JUDGE_TOKENIZER_FACTORS, judgeTokenizerFactor } from "../accounting/tokenizer-factors.ts";
 import { checkGenerations, type GenerationCheckResult } from "../accounting/generation-check.ts";
 import { reconcileWithBackoff } from "../accounting/reconcile.ts";
@@ -240,6 +240,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       tokenizerFactor: opts.profile.tokenizerFactor,
       tokenizerOffset: opts.profile.tokenizerOffset,
       estimateGate: opts.estimateGate ?? "full",
+      outputReserveTokens: opts.profile.outputReserveTokens,
       thinking,
       now,
     });
@@ -363,6 +364,9 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     // Provider lehnt den Zugang ab: Der Arbeitsstand ist kein Modellergebnis, daher ohne Bewertung infra_error
     if (exp.halted_kind === "provider") outcome = { kind: "infra_error", reason: `Experiment gestoppt: ${exp.halted_reason}` };
     else if (exp.halted_reason && outcome.kind === "completed") outcome = { kind: "limit_stopped", reason: `Experiment gestoppt: ${exp.halted_reason}` };
+    // Route hielt max_tokens nicht ein und der Trial bekam mehr Output als seine Hülle erlaubt: Abbruch ohne Bewertung (v0.1.4)
+    const overrun = exp.halted_kind === "provider" ? null : ledger.trialOutputOverrun(trialId);
+    if (overrun) outcome = { kind: "limit_stopped", reason: `${OUTPUT_OVERRUN_REASON}: Output ${overrun.used} von ${overrun.max} Token im Trial` };
 
     if (outcome.kind !== "completed") {
       rec.status = outcome.kind;
@@ -436,6 +440,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
           estimate_gate: opts.estimateGate ?? "full",
           incremental_shadow: true,
         },
+        output_reserve_tokens: opts.profile.outputReserveTokens,
         judges: pair && judgedTasks.length ? { pair_id: pair.pair_id, pair_version: pair.pair_version, judges: pair.judges.map((j) => ({ judge_id: j.judge_id, model: j.model })) } : null,
         price: opts.price!,
         fx: opts.fx!,

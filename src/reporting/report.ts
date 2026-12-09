@@ -31,6 +31,8 @@ export interface RunManifest {
   reasoning_cap?: { control: "budget" | "effort" | "unknown" | "off" };
   /** Tokenizer-Faktoren des Laufs (Konzept 7.4): Kandidat aus dem Profil, Judges aus der Runner-Tabelle; fehlt in Läufen bis 55a5075 */
   tokenizer?: TokenizerManifest;
+  /** Mindest-Output je Kandidatenrequest für die Kostenreservierung (Profil `model.output_reserve_tokens`, ab v0.1.4; fehlt = 0) */
+  output_reserve_tokens?: number;
   /** Festes Judge-Paar des Laufs (Konzept 6.1, 11.2); null ohne Judges, fehlt in Läufen vor C.5 */
   judges?: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string }> } | null;
   price: RoutePrice;
@@ -74,6 +76,8 @@ export interface TrialSummary {
   cost_sources: string[];
   /** Requests, deren Output den Höchstwert erreichte und fast nur aus Reasoning bestand (SPEC, Punkt 12) */
   reasoning_exhausted: number;
+  /** Antworten mit abgerechnetem Output über dem gesendeten max_tokens (Route hält die Grenze nicht ein, ab v0.1.4) */
+  output_over_limit: number;
   /** Letzte Ablehnung an einer Trialgrenze (Input, Output, Requests) mit allen Entscheidungswerten; null ohne (ab v0.1.3) */
   limit_stop: RejectionRow | null;
 }
@@ -166,6 +170,7 @@ export function buildReport(
       open_requests: open,
       cost_sources: [...new Set(rows.map((r) => r.cost_source))].sort(),
       reasoning_exhausted: rows.filter(isReasoningExhausted).length,
+      output_over_limit: rows.filter((r) => r.output_over_limit === 1).length,
       limit_stop: rejections.filter((x) => x.trial_id === t.trial_id && (LIMIT_CODES as readonly string[]).includes(x.code)).at(-1) ?? null,
     };
   });
@@ -220,6 +225,8 @@ const CSV_COLUMNS: (keyof RequestRow)[] = [
   "history_assistant", "history_reasoning_details", "response_reasoning_details", "upstream_provider",
   "est_full", "est_incremental", "estimate_method", "estimate_reason", "base_request_id", "base_input_tokens", "base_output_tokens",
   "new_ref_tokens", "estimate_gate", "underestimated_full", "underestimated_incremental",
+  // v0.1.4: Reservierung mit Mindest-Output und Überlauf über max_tokens
+  "reserved_output_tokens", "output_over_limit",
 ];
 
 const REJECTION_COLUMNS: (keyof RejectionRow)[] = [
@@ -275,13 +282,13 @@ export function renderMarkdown(data: ReportData): string {
   out.push(
     `Status: ${Object.entries(data.status_counts).map(([k, v]) => `${k} ${v}`).join(", ")}`,
     "",
-    "| Trial | Aufgabe | Rolle | Status | Requests | Input | Output | Reasoning | Reasoning aufgebraucht | Kosten USD | offen | Kostenquelle |",
-    "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
+    "| Trial | Aufgabe | Rolle | Status | Requests | Input | Output | Reasoning | Reasoning aufgebraucht | über max_tokens | Kosten USD | offen | Kostenquelle |",
+    "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
   );
 
   for (const t of data.trials) {
     out.push(
-      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status ?? "-"} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${t.reasoning_exhausted} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
+      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status ?? "-"} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${t.reasoning_exhausted} | ${t.output_over_limit} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
     );
   }
   out.push("");

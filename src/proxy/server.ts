@@ -42,6 +42,11 @@ export interface ProxyOptions {
    * die inkrementelle wird dann nur protokolliert. `incremental` nur im Entwicklungsmodus (Prüfläufe).
    */
   estimateGate?: EstimateGate;
+  /**
+   * Mindest-Output in Token, mit dem je Kandidatenrequest reserviert wird (Profil `model.output_reserve_tokens`, v0.1.4):
+   * Reservierung = Input-Schätzung + max(max_tokens, Wert). Für Routen, die max_tokens nicht einhalten. Judges: 0.
+   */
+  outputReserveTokens?: number;
   host?: string;
   now?: () => number;
 }
@@ -185,12 +190,15 @@ export class ModelProxy {
     if (requestedMaxTokens !== null && requestedMaxTokens > remainingOut) dropped.push(`max_tokens>${remainingOut} (gekappt)`);
     applyReasoningCap(body, maxTokens, cred.reasoningShare, thinking, dropped, cred.reasoningRoute);
 
+    // Kostenreservierung mit Mindest-Output für Routen, die max_tokens überschreiten (v0.1.4); Trialgrenzen weiter mit max_tokens
+    const reservedOutput = Math.max(maxTokens, cred.tokenizerFactor !== undefined ? 0 : (this.opts.outputReserveTokens ?? 0));
     const reservation = this.opts.ledger.reserve({
       trial_id: trialId,
       stage_id: stageId,
       est_input_tokens: estInput,
       max_output_tokens: maxTokens,
-      reserved_nano: reservationNano(estInput, maxTokens, price),
+      reserved_output_tokens: reservedOutput,
+      reserved_nano: reservationNano(estInput, reservedOutput, price),
       now_ms: this.now(),
       dropped_params: dropped,
       ref_input_tokens: refInput,
