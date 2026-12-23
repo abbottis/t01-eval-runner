@@ -74,8 +74,11 @@ export function calculateCostUsd(usage: Pick<NormalizedUsage, "input_tokens" | "
   );
 }
 
-/** `rejected`: Provider hat den Request abgewiesen (401/402/403 ohne Generation-ID), nichts abgerechnet. */
-export type CostSource = "measured" | "calculated" | "pending" | "rejected";
+/**
+ * `rejected`: Provider hat den Request abgewiesen (401/402/403 ohne Generation-ID), nichts abgerechnet.
+ * `key_residual`: Schlussabrechnung über den Verbrauch eines exklusiven Keys, Tokens unbekannt (v0.3.0, Konzept 1.6, 7.4 Punkt 6).
+ */
+export type CostSource = "measured" | "calculated" | "pending" | "rejected" | "key_residual";
 
 export function settledCost(usage: NormalizedUsage, price: RoutePrice): { nano: number; source: CostSource } {
   if (usage.cost_usd !== null) return { nano: usdToNano(usage.cost_usd), source: "measured" };

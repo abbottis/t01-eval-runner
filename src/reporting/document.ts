@@ -4,6 +4,7 @@ import { AREAS, type AreaSummary, type ResultDataset, type ResultRow } from "./d
 import { FONT_FAMILY, type LoadedFont } from "./fonts.ts";
 import { renderMarkdown, type ReportData, routeText, type TokenizerManifest } from "./report.ts";
 import type { ReviewList } from "./review.ts";
+import type { Spread, VerifyTaskRow } from "./verify-summary.ts";
 
 /**
  * Lesbarer Bericht (Konzept 11.1–11.4): Methodikkasten, zwei getrennte Berichtsbereiche ohne Gesamtsieger
@@ -18,6 +19,9 @@ export const MANDATORY_ROUTE_SENTENCE =
 export const SCREEN_SENTENCE =
   "Je Aufgabe gab es einen unabhängigen Versuch. Die Ergebnisse beschreiben diese Fälle; Schwankungen und andere Aufgaben sind damit nur begrenzt erfasst. Ein Screen enthält keinen Profilvergleich.";
 
+export const VERIFY_SENTENCE =
+  "Je Aufgabe gab es drei unabhängige Versuche desselben Stands; der Screen zählt als Versuch 1. Drei Versuche zeigen Schwankungen, belegen aber keine allgemeine Zuverlässigkeit und keine statistische Signifikanz. Dieser Bericht beschreibt ein Profil; Profilvergleiche entstehen nur aus Verify-Daten mehrerer vergleichbarer Profile.";
+
 export interface DocumentInput {
   runId: string;
   experimentId: string;
@@ -28,7 +32,12 @@ export interface DocumentInput {
   stopReason: string | null;
   /** Diagramme mit gerendertem SVG; leer, wenn das Rendern fehlschlug */
   charts: Array<{ def: ChartDef; svg: string }>;
+  /** Verify-Übersicht je Aufgabe (v0.3.0); fehlt beim Screen */
+  verify?: VerifyTaskRow[];
 }
+
+const isVerify = (d: DocumentInput) => d.report.manifest.preset === "verify";
+const kind = (d: DocumentInput) => (isVerify(d) ? "Verify-Bericht" : "Screen-Bericht");
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const mdCell = (s: string) => s.replace(/\|/g, "/").replace(/\n/g, " ");
@@ -168,7 +177,8 @@ function methodItems(d: DocumentInput): MethodItem[] {
   const openCost = d.dataset.rows.some((r) => r.open_requests > 0);
   return [
     { label: "Datum", value: m.generated_at },
-    { label: "Modus", value: `${(m.preset ?? "screen") === "screen" ? "Screen" : m.preset}. ${SCREEN_SENTENCE}` },
+    { label: "Modus", value: modeText(d) },
+    ...(m.verify ? [{ label: "Fortsetzung", value: continuationText(d) }] : []),
     { label: "Experiment / Lauf", value: `${d.experimentId} / ${d.runId}` },
     { label: "Suite", value: suite },
     { label: "Runner", value: `${m.runner_version} (${m.runner_commit})` },
@@ -183,6 +193,55 @@ function methodItems(d: DocumentInput): MethodItem[] {
     { label: "Anbieterangaben", value: "Verarbeitungsregion, Datenaufbewahrung und Trainingsnutzung der Route sind nicht im Laufdatensatz erfasst und werden redaktionell mit Abrufdatum ergänzt." },
   ];
 }
+
+function modeText(d: DocumentInput): string {
+  const m = d.report.manifest;
+  if (m.verify) return `Verify: Runde 1 ist der Screen ${m.verify.screen_run_id}, Runden ${m.verify.rounds.join(" und ")} folgen${m.verify.prior_verify_runs.length ? ` (frühere Verify-Läufe: ${m.verify.prior_verify_runs.join(", ")})` : ""}. ${VERIFY_SENTENCE}`;
+  return `${(m.preset ?? "screen") === "screen" ? "Screen" : m.preset}. ${SCREEN_SENTENCE}`;
+}
+
+/** Startregel, Runnerstände und Kostenaufteilung der Fortsetzung (Konzept 7.4, Abnahmetest 31) */
+function continuationText(d: DocumentInput): string {
+  const v = d.report.manifest.verify!;
+  const f = v.forecast;
+  const screenCost = d.dataset.rows.filter((r) => r.trial_id?.startsWith(`${v.screen_run_id}-`));
+  const rest = d.dataset.rows.filter((r) => r.trial_id && !r.trial_id.startsWith(`${v.screen_run_id}-`));
+  const sum = (rs: typeof screenCost) => (rs.some((r) => r.cost_eur === null || r.open_requests > 0) ? null : rs.reduce((a, r) => a + (r.cost_eur ?? 0), 0));
+  const parts = [
+    `Start nach Konzept 7.4: Screen-Kandidatenkosten ${eur(f.c_screen_eur)}, Prognose der ${f.trials_left} fehlenden Trials ${eur(f.candidate_remaining_plan_eur)} (Faktor ${rate(f.safety_factor)}), Kandidatenprognose gesamt ${eur(f.candidate_plan_total_eur)}, Judges ${eur(f.judge_plan_total_eur)}, gesamt ${eur(f.total_plan_eur)}; Prognose ist keine Vollständigkeitsgarantie`,
+    `aktive Zeit vor dem Start ${deNumber(f.active_minutes_used, 0)}${NBSP}min, verbleibend ${deNumber(f.active_minutes_left, 0)}${NBSP}min`,
+    `Screen mit Runner ${v.screen_runner_version} (${v.screen_runner_commit})`,
+    `Kandidatenkosten Screen ${eur(sum(screenCost))}, Fortsetzung ${eur(sum(rest))}; jeder Betrag ist genau einmal gezählt`,
+    `gemeinsames Kostenbuch ${v.ledger_path}${v.ledger_backup ? `, Sicherung ${v.ledger_backup}` : ""}`,
+    ...v.condition_warnings,
+  ];
+  return parts.join("; ");
+}
+
+function spreadText(s: Spread | null, fmt: (v: number) => string): string {
+  if (!s) return "unbekannt";
+  return s.n === 1 ? fmt(s.median) : `${fmt(s.median)} (${fmt(s.min)} bis ${fmt(s.max)})`;
+}
+
+export const VERIFY_HEAD = ["Aufgabe", "bestanden", "Versuche", "Dauer Median (Spanne)", "Kosten Median (Spanne)", "Tokens Median (Spanne)", "Kosten je Erfolg", "Tokens je Erfolg"];
+
+export function verifyRow(r: VerifyTaskRow): string[] {
+  const perSuccess = (v: number | null, fmt: (x: number) => string) =>
+    r.pending_review > 0 ? "offen (Urteil ausstehend)" : r.passed === 0 ? "kein Erfolg" : v === null ? "unbekannt" : `${fmt(v)}${r.passed === 1 ? " (ein Erfolg, kein Medianvergleich)" : ""}`;
+  return [
+    `${r.task_id} · ${r.title}`,
+    `${r.passed} von ${r.attempts}${r.pending_review ? `, ${r.pending_review} offen` : ""}`,
+    r.statuses.map((s, i) => `${i + 1}: ${s}`).join(", "),
+    spreadText(r.elapsed_seconds, (v) => minutes(v)),
+    spreadText(r.cost_eur, (v) => eur(v)) + (r.key_residual ? " (teils Key-Restverbrauch)" : ""),
+    spreadText(r.tokens, (v) => deNumber(v, 0)),
+    perSuccess(r.cost_per_success_eur, (v) => eur(v)),
+    perSuccess(r.tokens_per_success, (v) => deNumber(v, 0)),
+  ];
+}
+
+const VERIFY_NOTE =
+  "Median und Spanne über alle gestarteten Versuche; abgebrochene Versuche zählen bei Zeit und Kosten mit. Kosten und Tokens je Erfolg teilen den Aufwand aller Versuche durch die Erfolge. Keine P95 und keine Zuverlässigkeitsaussage aus drei Versuchen.";
 
 function budgetRows(r: ReportData): string[][] {
   const b = r.budget;
@@ -248,14 +307,20 @@ footer{margin-top:40px;color:#444444;font-size:14px}
 export function renderHtml(d: DocumentInput, fonts: LoadedFont[]): string {
   const out: string[] = [];
   out.push("<!doctype html>", '<html lang="de">', "<head>", '<meta charset="utf-8">', '<meta name="viewport" content="width=device-width, initial-scale=1">');
-  out.push(`<title>Screen-Bericht ${esc(d.report.manifest.profile_id)} – ${esc(d.runId)}</title>`);
+  out.push(`<title>${kind(d)} ${esc(d.report.manifest.profile_id)} – ${esc(d.runId)}</title>`);
   out.push(`<style>\n${fontFaces(fonts)}\n${CSS}</style>`, "</head>", "<body>", "<main>");
-  out.push(`<h1>T01 Praxis-Eval – Screen-Bericht</h1>`);
+  out.push(`<h1>T01 Praxis-Eval – ${kind(d)}</h1>`);
   out.push(`<p class="lead">Profil ${esc(d.report.manifest.profile_id)} (${esc(d.report.manifest.model)}). Zwei getrennte Berichtsbereiche; es gibt keinen Gesamtwert über alle Aufgaben.</p>`);
 
   out.push('<section aria-labelledby="methodik"><h2 id="methodik">Methodik und Stand</h2><div class="box"><dl>');
   for (const it of methodItems(d)) out.push(`<dt>${esc(it.label)}</dt><dd>${esc(it.value)}</dd>`);
   out.push(`</dl><p class="mandatory">${esc(MANDATORY_ROUTE_SENTENCE)}</p></div></section>`);
+  if (d.verify?.length) {
+    out.push('<section aria-labelledby="verify"><h2 id="verify">Verify je Aufgabe</h2>');
+    out.push(`<p>${esc(VERIFY_NOTE)}</p>`);
+    out.push(htmlTable(VERIFY_HEAD, d.verify.map(verifyRow), "Verify je Aufgabe"));
+    out.push("</section>");
+  }
 
   for (const { id } of AREAS) {
     const a = d.dataset.areas.find((x) => x.area === id)!;
@@ -291,11 +356,12 @@ function mdTable(head: string[], rows: string[][]): string[] {
 
 export function renderFullMarkdown(d: DocumentInput): string {
   const out: string[] = [];
-  out.push(`# T01 Praxis-Eval – Screen-Bericht ${d.runId}`, "");
+  out.push(`# T01 Praxis-Eval – ${kind(d)} ${d.runId}`, "");
   out.push(`Profil ${d.report.manifest.profile_id} (${d.report.manifest.model}). Zwei getrennte Berichtsbereiche; es gibt keinen Gesamtwert über alle Aufgaben.`, "");
   out.push("## Methodik und Stand", "");
   for (const it of methodItems(d)) out.push(`- **${it.label}:** ${it.value}`);
   out.push("", `**${MANDATORY_ROUTE_SENTENCE}**`, "");
+  if (d.verify?.length) out.push("## Verify je Aufgabe", "", VERIFY_NOTE, "", ...mdTable(VERIFY_HEAD, d.verify.map(verifyRow)), "");
 
   for (const { id } of AREAS) {
     const a = d.dataset.areas.find((x) => x.area === id)!;

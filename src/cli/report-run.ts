@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { SuiteManifest } from "../../contracts/index.ts";
 import { Ledger } from "../accounting/ledger.ts";
-import type { ScreenResult } from "../controller/screen.ts";
+import { mergedReviews, type ScreenResult } from "../controller/screen.ts";
 import { writeRunReport } from "../reporting/bundle.ts";
 import type { TaskInfo } from "../reporting/dataset.ts";
 import { buildReport, type ReportData } from "../reporting/report.ts";
@@ -52,7 +52,8 @@ export async function runReport(argv: string[], deps: ReportDeps = {}): Promise<
     for (const t of parsed.data.tasks) taskInfo.set(t.task_id, { task_id: t.task_id, title: t.title, area: t.area });
   }
   const statuses = Object.fromEntries(result.trials.filter((t) => t.trial_id).map((t) => [t.trial_id!, t.status]));
-  const ledger = new Ledger(join(dir, "ledger.sqlite"));
+  // Verify (v0.3.0): gemeinsames Kostenbuch im Screen-Ordner
+  const ledger = new Ledger(result.verify ? resolve(dir, result.verify.ledger_path) : join(dir, "ledger.sqlite"));
   let report: ReportData;
   try {
     report = buildReport(ledger, result.experiment_id, previous.manifest, statuses);
@@ -62,7 +63,9 @@ export async function runReport(argv: string[], deps: ReportDeps = {}): Promise<
   // Aktuelle Judgeversion = die des Laufs; abweichende Versionen einzelner Trials werden markiert, nie nachbewertet
   const j = result.trials.find((t) => t.grade?.judging?.pair_id)?.grade?.judging;
   const current = j?.pair_id && j.pair_version ? { pair_id: j.pair_id, pair_version: j.pair_version, prompt_sha256: j.prompt_sha256 } : null;
-  const review = buildReviewList(result.trials, { current, humanReviews: await loadHumanReviews(dir) });
+  // Verify: Prüfungen aus dem Screen-Ordner gelten weiter, eigene gehen vor
+  const humanReviews = result.verify ? await mergedReviews([dirname(resolve(dir, result.verify.ledger_path)), dir]) : await loadHumanReviews(dir);
+  const review = buildReviewList(result.trials, { current, humanReviews });
   try {
     const out = await writeRunReport({ outDir: dir, result, report, review, taskInfo, renderer: deps.renderer ?? runnerState() });
     const failed = Object.entries(out.publication.render_checks).filter(([, v]) => typeof v === "object" && !v.ok).map(([k]) => k);

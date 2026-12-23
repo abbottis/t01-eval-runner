@@ -141,11 +141,11 @@ describe("Teststeuerung: Screen", () => {
     expect(fake.requests).toHaveLength(0);
   });
 
-  it("lehnt Verify vorerst ab und unbekannte Aufgaben", async () => {
+  it("lehnt Preset verify ohne Fortsetzung ab und unbekannte Aufgaben", async () => {
     const opts = await options({ taskIds: ["A9"] });
     opts.profile.profile.experiment.preset = "verify";
     const res = await runScreen(opts);
-    expect(res.stop_reason).toMatch(/Verify folgt in Etappe D/);
+    expect(res.stop_reason).toMatch(/braucht eine Fortsetzung mit --preset verify --experiment/);
     expect(res.stop_reason).toMatch(/unbekannte Aufgaben: A9/);
   });
 
