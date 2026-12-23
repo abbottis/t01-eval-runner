@@ -237,31 +237,17 @@ export class DuplicateGenerationError extends Error {
   }
 }
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS experiments (
-  experiment_id TEXT PRIMARY KEY,
-  candidate_limit_nano INTEGER NOT NULL,
-  judge_limit_nano INTEGER NOT NULL,
-  setup_limit_nano INTEGER NOT NULL,
-  total_limit_nano INTEGER NOT NULL,
-  eur_per_usd REAL NOT NULL,
-  fx_source TEXT NOT NULL,
-  halted_reason TEXT,
-  halted_kind TEXT
-);
-CREATE TABLE IF NOT EXISTS trials (
-  trial_id TEXT PRIMARY KEY,
-  experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id),
-  run_id TEXT NOT NULL,
-  task_id TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('candidate','judge','setup')),
-  model TEXT NOT NULL,
-  max_requests INTEGER NOT NULL,
-  max_input_tokens INTEGER NOT NULL,
-  max_output_tokens INTEGER NOT NULL,
-  deadline_ms INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS requests (
+/**
+ * Tabelle der Requests. Als Funktion, damit ältere Kostenbücher für eine neue Kostenquelle umgebaut werden können
+ * (SQLite ändert CHECK-Regeln nicht per ALTER TABLE). v0.3.0: Kostenquelle `key_residual` (Konzept 1.6, 7.4 Punkt 6).
+ */
+const REQUESTS_INDEXES = `CREATE UNIQUE INDEX IF NOT EXISTS requests_generation ON requests(generation_id) WHERE generation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS requests_trial ON requests(trial_id);
+CREATE INDEX IF NOT EXISTS requests_experiment ON requests(experiment_id, role);
+`;
+
+function requestsTable(name: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
   request_id TEXT PRIMARY KEY,
   experiment_id TEXT NOT NULL,
   run_id TEXT NOT NULL,
@@ -280,7 +266,7 @@ CREATE TABLE IF NOT EXISTS requests (
   reasoning_tokens INTEGER,
   cached_input_tokens INTEGER,
   cost_nano INTEGER,
-  cost_source TEXT NOT NULL DEFAULT 'pending' CHECK (cost_source IN ('measured','calculated','pending','rejected')),
+  cost_source TEXT NOT NULL DEFAULT 'pending' CHECK (cost_source IN ('measured','calculated','pending','rejected','key_residual')),
   input_underestimated INTEGER NOT NULL DEFAULT 0,
   reconcile_attempts INTEGER NOT NULL DEFAULT 0,
   raw_usage TEXT,
@@ -310,10 +296,34 @@ CREATE TABLE IF NOT EXISTS requests (
   started_ms INTEGER NOT NULL,
   finished_ms INTEGER
 );
-CREATE UNIQUE INDEX IF NOT EXISTS requests_generation ON requests(generation_id) WHERE generation_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS requests_trial ON requests(trial_id);
-CREATE INDEX IF NOT EXISTS requests_experiment ON requests(experiment_id, role);
-CREATE TABLE IF NOT EXISTS rejections (
+`;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS experiments (
+  experiment_id TEXT PRIMARY KEY,
+  candidate_limit_nano INTEGER NOT NULL,
+  judge_limit_nano INTEGER NOT NULL,
+  setup_limit_nano INTEGER NOT NULL,
+  total_limit_nano INTEGER NOT NULL,
+  eur_per_usd REAL NOT NULL,
+  fx_source TEXT NOT NULL,
+  halted_reason TEXT,
+  halted_kind TEXT
+);
+CREATE TABLE IF NOT EXISTS trials (
+  trial_id TEXT PRIMARY KEY,
+  experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id),
+  run_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('candidate','judge','setup')),
+  model TEXT NOT NULL,
+  max_requests INTEGER NOT NULL,
+  max_input_tokens INTEGER NOT NULL,
+  max_output_tokens INTEGER NOT NULL,
+  deadline_ms INTEGER NOT NULL
+);
+${requestsTable("requests")}${REQUESTS_INDEXES}CREATE TABLE IF NOT EXISTS rejections (
   rejection_id INTEGER PRIMARY KEY AUTOINCREMENT,
   experiment_id TEXT,
   run_id TEXT,
@@ -766,6 +776,70 @@ export class Ledger {
 
   listTrials(experimentId: string): TrialInit[] {
     return this.db.prepare("SELECT * FROM trials WHERE experiment_id = ? ORDER BY trial_id").all(experimentId) as unknown as TrialInit[];
+  }
+
+  /** Neueste Aktivität im Experiment (Ende oder Start eines Requests), Epoch ms; null ohne Requests. */
+  lastActivityMs(experimentId: string): number | null {
+    const r = this.db
+      .prepare("SELECT MAX(COALESCE(finished_ms, started_ms)) AS t FROM requests WHERE experiment_id = ?")
+      .get(experimentId) as { t: number | null } | undefined;
+    return r?.t ?? null;
+  }
+
+  /**
+   * Konsistente Sicherung in eine einzelne Datei (`VACUUM INTO`, schließt den WAL-Inhalt ein).
+   * Überschreibt keine bestehende Datei.
+   */
+  backupTo(path: string): void {
+    this.db.prepare("VACUUM INTO ?").run(path);
+  }
+
+  /**
+   * Schlussabrechnung offener Requests über den Restverbrauch eines exklusiven Keys (v0.3.0, Konzept 1.6, 7.4 Punkt 6).
+   * Jeder genannte Request muss noch offen sein; sonst bleibt alles unverändert. Tokens bleiben unbekannt (null),
+   * Kostenquelle `key_residual`. Die Rechnung selbst liegt in `key-settlement.ts`.
+   */
+  settleByKeyResidual(allocations: ReadonlyArray<{ request_id: string; cost_nano: number }>, p: { note: string; now_ms: number }): void {
+    this.ensureKeyResidualSource();
+    this.tx(() => {
+      const upd = this.db.prepare(
+        `UPDATE requests SET status = 'settled', cost_nano = ?, cost_source = 'key_residual',
+           error = CASE WHEN error IS NULL OR error = '' THEN ? ELSE error || '; ' || ? END,
+           finished_ms = COALESCE(finished_ms, ?)
+         WHERE request_id = ? AND status IN ('reserved','pending')`,
+      );
+      for (const a of allocations) {
+        if (!Number.isInteger(a.cost_nano) || a.cost_nano < 0) throw new Error(`ungültiger Betrag für ${a.request_id}`);
+        const r = upd.run(a.cost_nano, p.note, p.note, p.now_ms, a.request_id);
+        if (Number(r.changes) !== 1) throw new Error(`Request ${a.request_id} ist nicht offen; keine Schlussabrechnung gebucht`);
+      }
+    });
+  }
+
+  /**
+   * Ältere Kostenbücher (bis v0.2.0) erlauben die Kostenquelle `key_residual` nicht. Umbau der Tabelle nach dem
+   * SQLite-Verfahren (neue Tabelle, Daten kopieren, alte ersetzen, Indizes neu) in einer Transaktion; Spalten und
+   * Inhalte bleiben gleich. Nur beim ersten Bedarf, nicht beim Öffnen.
+   */
+  private ensureKeyResidualSource(): void {
+    const row = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'requests'").get() as { sql: string } | undefined;
+    if (!row || row.sql.includes("'key_residual'")) return;
+    const cols = (this.db.prepare("PRAGMA table_info(requests)").all() as Array<{ name: string }>).map((c) => c.name);
+    this.tx(() => {
+      this.db.exec("DROP TABLE IF EXISTS requests_v030");
+      this.db.exec(requestsTable("requests_v030"));
+      const target = new Set((this.db.prepare("PRAGMA table_info(requests_v030)").all() as Array<{ name: string }>).map((c) => c.name));
+      const missing = cols.filter((c) => !target.has(c));
+      if (missing.length) throw new Error(`Umbau der Tabelle requests: unbekannte Spalten ${missing.join(", ")}`);
+      const list = cols.map((c) => `"${c}"`).join(", ");
+      this.db.exec(`INSERT INTO requests_v030 (${list}) SELECT ${list} FROM requests`);
+      const before = (this.db.prepare("SELECT COUNT(*) AS n FROM requests").get() as { n: number }).n;
+      const after = (this.db.prepare("SELECT COUNT(*) AS n FROM requests_v030").get() as { n: number }).n;
+      if (before !== after) throw new Error(`Umbau der Tabelle requests: ${before} Zeilen, kopiert ${after}`);
+      this.db.exec("DROP TABLE requests");
+      this.db.exec("ALTER TABLE requests_v030 RENAME TO requests");
+      this.db.exec(REQUESTS_INDEXES);
+    });
   }
 
   listPending(experimentId: string): RequestRow[] {

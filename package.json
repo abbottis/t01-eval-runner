@@ -1,6 +1,6 @@
 {
   "name": "t01-eval-runner",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Ausführungssoftware für T01 Praxis-Eval: CLI, Proxy, Kostenkontrolle, Provideradapter, Berichte",
   "type": "module",
@@ -17,6 +17,7 @@
     "report": "tsx src/cli/report.ts",
     "tokenizer-factors": "tsx src/cli/tokenizer-factors.ts",
     "estimate-report": "tsx src/cli/estimate-report.ts",
+    "settle-open": "tsx src/cli/settle-open.ts",
     "recheck-evidence": "tsx src/cli/recheck-evidence.ts",
     "setup:grader-images": "tsx src/cli/setup-grader-images.ts",
     "contracts:export": "tsx src/cli/export-contracts.ts",

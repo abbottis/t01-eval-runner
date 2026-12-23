@@ -37,7 +37,25 @@ export interface RunManifest {
   judges?: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string }> } | null;
   price: RoutePrice;
   fx: FxRate;
+  /** Prüfsumme des Profils ohne Betriebsart (ab v0.3.0), für den Vergleich Screen → Verify */
+  profile_sha256?: string;
+  /** Verify-Fortsetzung (ab v0.3.0): Bezug auf den Screen, Startregel, Runden; fehlt beim Screen */
+  verify?: VerifyManifest;
   generated_at: string;
+}
+
+export interface VerifyManifest {
+  screen_run_id: string;
+  screen_runner_version: string;
+  screen_runner_commit: string;
+  /** Pfad des gemeinsamen Kostenbuchs relativ zum Verify-Ordner */
+  ledger_path: string;
+  ledger_backup: string | null;
+  rounds: number[];
+  prior_verify_runs: string[];
+  executed_trial_ids: string[];
+  forecast: import("../controller/verify.ts").VerifyForecastDetail;
+  condition_warnings: string[];
 }
 
 export interface TokenizerManifest {

@@ -10,6 +10,7 @@ import { missingGlyphs, parseGlyphWidths } from "./font-metrics.ts";
 import { FONT_FAMILY, FONT_FILES, loadFonts } from "./fonts.ts";
 import { type ReportData, renderRejectionsCsv, renderRequestsCsv } from "./report.ts";
 import { type ReviewList, renderReviewMarkdown } from "./review.ts";
+import { buildVerifySummary, renderVerifySummaryCsv } from "./verify-summary.ts";
 
 /**
  * Pflichtausgabe eines Laufs (Konzept 11.4, Abnahmetest 15): JSON, CSV, Markdown, SVG, PNG, Diagrammspezifikationen,
@@ -45,7 +46,7 @@ export interface RenderChecks {
 export interface Publication {
   publication_version: typeof PUBLICATION_VERSION;
   /** Aussageebene: Screen eines Profils; kein Profilvergleich (Konzept 11.6, Abnahmetest 30) */
-  claim_level: "screen_single_profile";
+  claim_level: "screen_single_profile" | "verify_single_profile";
   preset: string;
   run_id: string;
   experiment_id: string;
@@ -96,6 +97,9 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   put("review.json", `${JSON.stringify(review, null, 2)}\n`);
   put("review.md", renderReviewMarkdown(review));
   put("summary.csv", renderSummaryCsv(dataset));
+  // Verify (v0.3.0): Übersicht je Aufgabe über alle drei Versuche
+  const verifyRows = report.manifest.preset === "verify" ? buildVerifySummary(dataset) : null;
+  if (verifyRows) put("verify-summary.csv", renderVerifySummaryCsv(verifyRows));
 
   let renderError: string | null = null;
   const charts: Array<{ def: ChartDef; svg: string }> = [];
@@ -133,6 +137,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     coverage: result.coverage,
     stopReason: result.stop_reason,
     charts,
+    ...(verifyRows ? { verify: verifyRows } : {}),
   };
   const md = renderFullMarkdown(doc);
   put("report.md", md);
@@ -175,7 +180,9 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const exhausted = rows.filter((r) => r.reasoning_exhausted > 0);
   const overLimit = rows.filter((r) => r.output_over_limit > 0);
   const warnings = [
-    "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
+    m.preset === "verify" ? "Verify: drei Versuche je Aufgabe einschließlich Screen, Einzelprofilbericht ohne Profilvergleich" : "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
+    ...(m.verify?.condition_warnings ?? []),
+    ...(rows.some((r) => r.cost_sources.includes("key_residual")) ? ["Kosten teilweise aus dem Key-Restverbrauch (Konzept 1.6, 7.4 Punkt 6): Tokens dieser Requests unbekannt"] : []),
     ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
     ...(m.tokenizer?.estimate_gate === "incremental" && !m.tokenizer.estimate_rule ? ["Inputschätzung im Prüfmodus (--estimate-gate incremental), nicht zur Veröffentlichung"] : []),
     ...(m.runner_commit.endsWith("+dirty") || m.runner_commit === "unbekannt" ? [`Runnerstand nicht eindeutig: ${m.runner_commit}`] : []),
@@ -193,7 +200,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     .sort((a, b) => (a.path < b.path ? -1 : 1));
   const publication: Publication = {
     publication_version: PUBLICATION_VERSION,
-    claim_level: "screen_single_profile",
+    claim_level: m.preset === "verify" ? "verify_single_profile" : "screen_single_profile",
     preset: m.preset ?? "screen",
     run_id: result.run_id,
     experiment_id: result.experiment_id,

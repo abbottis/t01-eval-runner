@@ -15,12 +15,19 @@ import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
 import { keyBlocker } from "../provider/openrouter-key.ts";
 import { fetchEndpoints, fetchModelEntry, reasoningRoute, routePriceForProviders, routePriceFromEntry, thinkingOffBlocker } from "../provider/openrouter-models.ts";
 import { loadSuite, readSuiteLock } from "../suite/load.ts";
+import { Ledger } from "../accounting/ledger.ts";
+import { nanoToUsd } from "../accounting/money.ts";
+import { findExperimentRuns, type RunInfo } from "../controller/verify.ts";
 import { readProviderKey } from "./read-provider-key.ts";
 import { runnerState } from "./runner-state.ts";
 
 /**
  * `npm run eval -- --profile <name|pfad> [--profiles-dir <pfad>] --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text>
  *   [--task A2 ...] [--key-file <pfad>] [--out runs]`
+ * `npm run eval -- --profile <name|pfad> --preset verify --experiment <id> --suite <pfad> (--lock <pfad> | --dev) [--key-file <pfad>] [--out runs]`
+ *
+ * Verify (v0.3.0, Konzept 3.2, 7.4): setzt das Experiment des Screens im Ausgabeordner um Runde 2 und 3 fort.
+ * Kurs und Budgets kommen aus dem Kostenbuch des Screens; ein abweichender `--fx-eur-per-usd` wird abgelehnt.
  *
  * Inputschätzung ab v0.2.0 nach Konzept 1.5, 7.4 Punkt 2 (inkrementell, eine Regel); `--estimate-gate` (v0.1.3/v0.1.4) entfällt.
  *
@@ -84,12 +91,27 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
       "fx-eur-per-usd": { type: "string" },
       "fx-source": { type: "string" },
       out: { type: "string", default: "runs" },
+      preset: { type: "string" },
+      experiment: { type: "string" },
       // Nur erkannt, um einen alten Aufruf mit klarer Meldung abzulehnen (entfällt ab v0.2.0)
       "estimate-gate": { type: "string" },
     },
   });
-  if (!values.profile || !values.suite || (!values.lock && !values.dev) || !values["fx-eur-per-usd"] || !values["fx-source"]) {
-    err("Aufruf: eval --profile <name|pfad> [--profiles-dir <pfad>] --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text> [--task A2 ...] [--key-file <pfad>] [--out runs]");
+  const isVerify = values.preset === "verify";
+  if (values.preset !== undefined && values.preset !== "screen" && !isVerify) {
+    err(`Preset ${values.preset} unbekannt (screen oder verify)`);
+    return 64;
+  }
+  if (!values.profile || !values.suite || (!values.lock && !values.dev) || (!isVerify && (!values["fx-eur-per-usd"] || !values["fx-source"])) || (isVerify && !values.experiment)) {
+    err("Aufruf: eval --profile <name|pfad> [--profiles-dir <pfad>] --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text> [--task A2 ...] [--key-file <pfad>] [--out runs]\n       eval --profile <name|pfad> --preset verify --experiment <id> --suite <pfad> (--lock <pfad> | --dev) [--key-file <pfad>] [--out runs]");
+    return 64;
+  }
+  if (isVerify && values.task) {
+    err("Verify setzt alle Aufgaben fort; --task ist nicht zulässig");
+    return 64;
+  }
+  if (!isVerify && values.experiment) {
+    err("--experiment gilt nur mit --preset verify");
     return 64;
   }
 
@@ -110,7 +132,37 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
     ...(values.lock ? { lock: await readSuiteLock(resolve(values.lock)) } : {}),
     devMode: values.dev,
   });
-  const fx = FxRate.parse({ eur_per_usd: Number(values["fx-eur-per-usd"]), source: values["fx-source"], retrieved_at: new Date().toISOString() });
+  // Verify: Screen desselben Experiments, Kurs und Restbudget aus dessen Kostenbuch (Konzept 7.4)
+  let verify: { screen: RunInfo; priorVerifies: RunInfo[] } | undefined;
+  let remainingUsd: number | null = null;
+  let fx: FxRate;
+  if (isVerify) {
+    const found = await findExperimentRuns(resolve(values.out), values.experiment!);
+    if (found.screens.length !== 1) {
+      err(`nicht gestartet: ${found.screens.length === 0 ? `kein Screen zum Experiment ${values.experiment} in ${resolve(values.out)}` : `mehrere Screens zum Experiment ${values.experiment} (${found.screens.map((x) => x.run_id).join(", ")}); kein Screen wird ausgewählt`}`);
+      return 3;
+    }
+    verify = { screen: found.screens[0]!, priorVerifies: found.verifies };
+    const ledger = new Ledger(join(verify.screen.dir, "ledger.sqlite"));
+    try {
+      const exp = ledger.getExperiment(values.experiment!);
+      if (!exp) {
+        err(`nicht gestartet: Experiment ${values.experiment} nicht im Kostenbuch von ${verify.screen.run_id}`);
+        return 3;
+      }
+      if (values["fx-eur-per-usd"] !== undefined && Number(values["fx-eur-per-usd"]) !== exp.eur_per_usd) {
+        err(`Kurs ${values["fx-eur-per-usd"]} weicht vom gespeicherten Kurs ${exp.eur_per_usd} des Experiments ab; Verify nutzt den gespeicherten Kurs`);
+        return 64;
+      }
+      fx = FxRate.parse({ eur_per_usd: exp.eur_per_usd, source: exp.fx_source, retrieved_at: new Date().toISOString() });
+      const committed = ledger.listRequests(values.experiment!).reduce((s, r) => s + (r.status === "settled" ? (r.cost_nano ?? 0) : r.reserved_nano), 0);
+      remainingUsd = nanoToUsd(exp.total_limit_nano - committed);
+    } finally {
+      ledger.close();
+    }
+  } else {
+    fx = FxRate.parse({ eur_per_usd: Number(values["fx-eur-per-usd"]), source: values["fx-source"], retrieved_at: new Date().toISOString() });
+  }
 
   const baseUrl = profile.profile.provider.base_url;
   const entry = await fetchModelEntry(baseUrl, profile.profile.model.id);
@@ -144,8 +196,9 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
     err(`Kein Schlüssel: Umgebungsvariable ${envName} fehlt und --key-file nicht angegeben`);
     return 2;
   }
-  // Schlüssel vor jedem Kandidatenrequest prüfen: abgelaufen, gesperrt oder Restlimit unter dem Budget → kein Start
-  const keyProblem = await keyBlocker(baseUrl, apiKey, profile.profile.budget.max_total / fx.eur_per_usd);
+  // Schlüssel vor jedem Kandidatenrequest prüfen: abgelaufen, gesperrt oder Restlimit unter dem Budget → kein Start.
+  // Verify: Restlimit muss das restliche Experimentbudget decken (Screen und Fortsetzung teilen einen Key, Konzept 7.4)
+  const keyProblem = await keyBlocker(baseUrl, apiKey, remainingUsd ?? profile.profile.budget.max_total / fx.eur_per_usd);
   if (keyProblem) {
     err(`nicht gestartet: ${keyProblem}`);
     return 3;
@@ -196,6 +249,7 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
     outRoot: resolve(values.out),
     runner: { ...(deps.runner ?? runnerState()), grader_images: Object.values(graderImages) },
     ...(values.task ? { taskIds: values.task } : {}),
+    ...(verify ? { verify } : {}),
   });
   log(JSON.stringify({ run_id: result.run_id, out_dir: result.out_dir, started: result.started, stop_reason: result.stop_reason, coverage: result.coverage }, null, 2));
   return result.started ? 0 : 3;
