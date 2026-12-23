@@ -46,10 +46,14 @@ export interface TokenizerManifest {
   judges: Array<{ model: string; factor: number; source: "table" | "fallback" }>;
   /** Version der Judge-Faktortabelle im Runner */
   judge_table_version: string;
-  /** Entscheidende Inputschätzung (ab v0.1.3; fehlt in älteren Manifesten = full) */
+  /** Entscheidende Inputschätzung (ab v0.1.3; fehlt in älteren Manifesten = full; ab v0.2.0 immer incremental) */
   estimate_gate?: "full" | "incremental";
-  /** Inkrementelle Schätzung wurde je Request mitprotokolliert (ab v0.1.3) */
+  /** Inkrementelle Schätzung wurde je Request mitprotokolliert, ohne zu entscheiden (v0.1.3, v0.1.4) */
   incremental_shadow?: boolean;
+  /** Fundstelle der verbindlichen Schätzregel (ab v0.2.0); fehlt sie bei Gate incremental, war es der Prüfmodus v0.1.3/v0.1.4 */
+  estimate_rule?: string;
+  /** Sicherheitszuschlag je Fortsetzung in Token (ab v0.2.0) */
+  continuation_margin?: number;
 }
 
 export interface RoleBudget {
@@ -225,6 +229,8 @@ const CSV_COLUMNS: (keyof RequestRow)[] = [
   "history_assistant", "history_reasoning_details", "response_reasoning_details", "upstream_provider",
   "est_full", "est_incremental", "estimate_method", "estimate_reason", "base_request_id", "base_input_tokens", "base_output_tokens",
   "new_ref_tokens", "estimate_gate", "underestimated_full", "underestimated_incremental",
+  // v0.2.0: Sicherheitszuschlag
+  "margin_tokens",
   // v0.1.4: Reservierung mit Mindest-Output und Überlauf über max_tokens
   "reserved_output_tokens", "output_over_limit",
 ];
@@ -232,7 +238,7 @@ const CSV_COLUMNS: (keyof RequestRow)[] = [
 const REJECTION_COLUMNS: (keyof RejectionRow)[] = [
   "rejection_id", "experiment_id", "run_id", "trial_id", "task_id", "stage_id", "role", "code", "message", "est_input_tokens",
   "est_full", "est_incremental", "estimate_method", "estimate_reason", "estimate_gate", "base_request_id", "base_input_tokens",
-  "base_output_tokens", "tokenizer_factor", "new_ref_tokens", "requested_output_tokens", "reserved_nano", "used_requests", "open_requests",
+  "base_output_tokens", "tokenizer_factor", "new_ref_tokens", "margin_tokens", "requested_output_tokens", "reserved_nano", "used_requests", "open_requests",
   "used_input_tokens", "used_input_native", "used_output_tokens", "max_requests", "max_input_tokens", "max_output_tokens", "rejected_ms",
 ];
 

@@ -8,6 +8,7 @@ import {
   type EstimateGate,
   fieldsHash,
   incrementalEstimate,
+  marginFor,
   messageHashes,
   planIncremental,
 } from "../accounting/incremental-estimate.ts";
@@ -37,11 +38,6 @@ export interface ProxyOptions {
   tokenizerOffset?: number;
   /** Thinking-Vorgabe aus dem Profil; Standard: Thinking wie von der Route vorgesehen, ohne festen Effort. */
   thinking?: ThinkingPolicy;
-  /**
-   * Welche Inputschätzung über Reservierung und Inputlimit entscheidet (v0.1.3). Standard `full` (Regel bis v0.1.2);
-   * die inkrementelle wird dann nur protokolliert. `incremental` nur im Entwicklungsmodus (Prüfläufe).
-   */
-  estimateGate?: EstimateGate;
   /**
    * Mindest-Output in Token, mit dem je Kandidatenrequest reserviert wird (Profil `model.output_reserve_tokens`, v0.1.4):
    * Reservierung = Input-Schätzung + max(max_tokens, Wert). Für Routen, die max_tokens nicht einhalten. Judges: 0.
@@ -161,10 +157,12 @@ export class ModelProxy {
     const hashes = messageHashes(body);
     const fields = fieldsHash(body);
     const plan = planIncremental(this.conversations.get(convKey), body, hashes, fields, (id) => this.opts.ledger.getRequest(id));
-    const gate = this.opts.estimateGate ?? "full";
+    // Ab v0.2.0 entscheidet immer die inkrementelle Schätzung (Konzept 1.5, 7.4 Punkt 2); die volle bleibt zur Diagnose im Kostenbuch
+    const gate: EstimateGate = "incremental";
     const estimate: EstimateDetail = {
       est_full: estFull,
       est_incremental: incrementalEstimate(plan, tokenizerFactor, estFull),
+      margin_tokens: marginFor(plan),
       method: plan.reason === "continuation" ? "incremental" : "full",
       reason: plan.reason,
       base_request_id: plan.base_request_id,
@@ -173,7 +171,7 @@ export class ModelProxy {
       new_ref_tokens: plan.new_ref_tokens,
       gate,
     };
-    const estInput = gate === "incremental" ? estimate.est_incremental : estimate.est_full;
+    const estInput = estimate.est_incremental;
 
     // max_tokens durchsetzen: höchstens der verbleibende Outputrahmen des Trials (Konzept 7.4 Punkt 3)
     const remainingOut = this.opts.ledger.remainingOutputTokens(trialId);

@@ -20,10 +20,9 @@ import { runnerState } from "./runner-state.ts";
 
 /**
  * `npm run eval -- --profile <name|pfad> [--profiles-dir <pfad>] --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text>
- *   [--task A2 ...] [--key-file <pfad>] [--out runs] [--estimate-gate full|incremental]`
+ *   [--task A2 ...] [--key-file <pfad>] [--out runs]`
  *
- * `--estimate-gate incremental` (v0.1.3, nur mit --dev, nie mit --lock): Die inkrementelle Inputschätzung entscheidet
- * über Reservierung und Inputlimit, die volle wird protokolliert. Prüfmodus für den Schattenbetrieb, nicht veröffentlichbar.
+ * Inputschätzung ab v0.2.0 nach Konzept 1.5, 7.4 Punkt 2 (inkrementell, eine Regel); `--estimate-gate` (v0.1.3/v0.1.4) entfällt.
  *
  * Screen nach Konzept 3.2. Der Schlüssel kommt aus der Umgebungsvariable des Profils oder aus --key-file
  * und wird nie ausgegeben. Der Wechselkurs wird ausdrücklich angegeben und im Ergebnis gespeichert.
@@ -85,22 +84,17 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
       "fx-eur-per-usd": { type: "string" },
       "fx-source": { type: "string" },
       out: { type: "string", default: "runs" },
-      "estimate-gate": { type: "string", default: "full" },
+      // Nur erkannt, um einen alten Aufruf mit klarer Meldung abzulehnen (entfällt ab v0.2.0)
+      "estimate-gate": { type: "string" },
     },
   });
   if (!values.profile || !values.suite || (!values.lock && !values.dev) || !values["fx-eur-per-usd"] || !values["fx-source"]) {
-    err("Aufruf: eval --profile <name|pfad> [--profiles-dir <pfad>] --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text> [--task A2 ...] [--key-file <pfad>] [--out runs] [--estimate-gate full|incremental]");
+    err("Aufruf: eval --profile <name|pfad> [--profiles-dir <pfad>] --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text> [--task A2 ...] [--key-file <pfad>] [--out runs]");
     return 64;
   }
 
-  // v0.1.3: Die inkrementelle Schätzung darf nur in Prüfläufen entscheiden; veröffentlichte Läufe (--lock) bleiben bei der vollen
-  const estimateGate = values["estimate-gate"];
-  if (estimateGate !== "full" && estimateGate !== "incremental") {
-    err(`--estimate-gate erwartet full oder incremental, nicht ${estimateGate}`);
-    return 64;
-  }
-  if (estimateGate === "incremental" && (values.lock || !values.dev)) {
-    err("--estimate-gate incremental ist nur mit --dev und ohne --lock erlaubt (Prüfmodus, nicht veröffentlichbar)");
+  if (values["estimate-gate"] !== undefined) {
+    err("--estimate-gate entfällt ab Runner v0.2.0: Die inkrementelle Inputschätzung ist die einzige Regel (Konzept 1.5, 7.4 Punkt 2)");
     return 64;
   }
 
@@ -202,7 +196,6 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
     outRoot: resolve(values.out),
     runner: { ...(deps.runner ?? runnerState()), grader_images: Object.values(graderImages) },
     ...(values.task ? { taskIds: values.task } : {}),
-    estimateGate,
   });
   log(JSON.stringify({ run_id: result.run_id, out_dir: result.out_dir, started: result.started, stop_reason: result.stop_reason, coverage: result.coverage }, null, 2));
   return result.started ? 0 : 3;

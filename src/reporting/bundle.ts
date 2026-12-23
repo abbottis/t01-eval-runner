@@ -177,7 +177,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const warnings = [
     "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
     ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
-    ...(m.tokenizer?.estimate_gate === "incremental" ? ["Inputschätzung im Prüfmodus (--estimate-gate incremental), nicht zur Veröffentlichung"] : []),
+    ...(m.tokenizer?.estimate_gate === "incremental" && !m.tokenizer.estimate_rule ? ["Inputschätzung im Prüfmodus (--estimate-gate incremental), nicht zur Veröffentlichung"] : []),
     ...(m.runner_commit.endsWith("+dirty") || m.runner_commit === "unbekannt" ? [`Runnerstand nicht eindeutig: ${m.runner_commit}`] : []),
     ...(result.stop_reason ? [`Lauf gestoppt: ${result.stop_reason}`] : []),
     ...(pending ? [`${pending} Bestehensentscheidung(en) offen`] : []),

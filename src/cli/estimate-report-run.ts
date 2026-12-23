@@ -8,7 +8,7 @@ import { buildEstimateComparison, type EstimateComparison, renderComparisonMarkd
 /**
  * `npm run estimate-report -- --run <laufordner> [--run …] [--out <ordner>]`
  *
- * Auswertung des Schattenbetriebs (v0.1.3): volle gegen inkrementelle Inputschätzung je Modell über alle angegebenen
+ * Auswertung der Inputschätzung (Schattenbetrieb v0.1.3, ab v0.2.0 auch für Screens): volle gegen inkrementelle Inputschätzung je Modell über alle angegebenen
  * Läufe, Rückfallgründe, Unterschätzungen, Reserve, abgelehnte Requests mit der Entscheidung der anderen Regel und die
  * Nachrechnung jeder Limitentscheidung aus dem Kostenbuch. Offline, ohne Modell- oder Netzaufruf; das Kostenbuch wird
  * als Kopie gelesen und bleibt unverändert. Schreibt `estimate-report.json` und `estimate-report.md`.
@@ -142,7 +142,7 @@ export async function runEstimateReport(argv: string[], deps: EstimateReportDeps
   const outDir = resolve(values.out ?? join("runs", `estimate-report-${new Date(now()).toISOString().replace(/[:.]/g, "-")}`));
   await mkdir(outDir, { recursive: true });
   await writeFile(join(outDir, "estimate-report.json"), `${JSON.stringify({ generated_at: new Date(now()).toISOString(), runs, acceptance: acc, ...comparison }, null, 2)}\n`);
-  const md: string[] = ["# Schätzvergleich Inputschätzung (Schattenbetrieb v0.1.3)", "", `Erzeugt ${new Date(now()).toISOString()} ohne Modell- oder Netzaufruf aus den Kostenbüchern.`, "", "## Läufe", "", "| Lauf | Profil | Modell | Runner | Gate | Requests | Ablehnungen |", "|---|---|---|---|---|---:|---:|"];
+  const md: string[] = ["# Schätzvergleich Inputschätzung", "", `Erzeugt ${new Date(now()).toISOString()} ohne Modell- oder Netzaufruf aus den Kostenbüchern.`, "", "## Läufe", "", "| Lauf | Profil | Modell | Runner | Gate | Requests | Ablehnungen |", "|---|---|---|---|---|---:|---:|"];
   for (const r of runs) md.push(`| ${r.run} | ${r.profile_id ?? "–"} | ${r.model ?? "–"} | ${r.runner_version ?? "–"} | ${r.estimate_gate ?? "–"} | ${r.requests} | ${r.rejections} |`);
   md.push("", "## Abnahmekriterien (automatisch prüfbar)", "", "Kriterien 1, 2 und 4 aus dem Plan v0.1.3, Abschnitt 8. Kriterium 3 (Rückfälle erklärt) und 5 (Entscheidung) bleiben redaktionell.", "", "| Modell | 1. keine Unterschätzung (inkrementell) | 2. Reserve-Minimum ≥ 0 | 4. Entscheidungen nachgerechnet |", "|---|---|---|---|");
   for (const a of acc) md.push(`| ${a.model} | ${yes(a.no_underestimation)} | ${yes(a.reserve_min_non_negative)} | ${yes(a.decisions_reproduced)} |`);

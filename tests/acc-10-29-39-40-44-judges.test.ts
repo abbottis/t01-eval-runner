@@ -422,8 +422,9 @@ describe("Screen mit Judge-Paar (simuliert)", () => {
         { model: "familie-b/judge-b", factor: 1.5, source: "fallback" },
       ],
       judge_table_version: "test-1",
-      estimate_gate: "full",
-      incremental_shadow: true,
+      estimate_gate: "incremental",
+      estimate_rule: "Konzept 1.5, 7.4 Punkt 2",
+      continuation_margin: 256,
     });
   });
 
@@ -455,7 +456,7 @@ describe("Screen mit Judge-Paar (simuliert)", () => {
     const report = JSON.parse(await readFile(join(res.out_dir, "report.json"), "utf8"));
     expect(report.manifest.tokenizer.candidate).toEqual({ model: "author/model-version", factor: 1.25, offset: 1000, provisional: false });
     const md = await readFile(join(res.out_dir, "report.md"), "utf8");
-    expect(md).toContain("**Inputschätzung:** Referenz × 1,25 + 1.000 Token je Request (Aufschlag, Ergänzung zu Konzept 7.4)");
+    expect(md).toContain("sonst Referenz × 1,25 + 1.000 Token je Request (Aufschlag).");
     expect(await readFile(join(res.out_dir, "requests.csv"), "utf8")).toMatch(/tokenizer_factor,tokenizer_offset/);
   });
 
