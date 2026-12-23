@@ -3,7 +3,7 @@ import type { RejectionRow, RequestRow, TrialInit } from "../accounting/ledger.t
 import { deNumber } from "./charts.ts";
 
 /**
- * Schätzvergleich (v0.1.3, Schattenbetrieb): volle gegen inkrementelle Inputschätzung, je Modell und Rolle, nur aus
+ * Schätzvergleich (ab v0.1.3; ab v0.2.0 entscheidet die inkrementelle, die volle ist Diagnose): volle gegen inkrementelle Inputschätzung, je Modell und Rolle, nur aus
  * dem Kostenbuch. Dieselben Zahlen speisen den Betreiberteil des Berichts und `npm run estimate-report`.
  * Außerdem wird jede Limitentscheidung (zugelassene und abgelehnte Reservierungen) aus den gespeicherten Werten
  * nachgerechnet (Abnahme Schritt 2, Kriterium 4).
@@ -155,7 +155,7 @@ function rejectionView(x: RejectionRow): RejectionView {
 
 /** Prüft die gespeicherten Schätzungen eines Requests gegen ihre Teile und die Basiswerte im Kostenbuch. */
 function estimateProblems(
-  r: { est_input_tokens: number | null; est_full: number | null; est_incremental: number | null; estimate_method: string | null; estimate_gate: string | null; base_request_id: string | null; base_input_tokens: number | null; base_output_tokens: number | null; new_ref_tokens: number | null; tokenizer_factor: number | null; trial_id: string; stage_id: string | null },
+  r: { est_input_tokens: number | null; est_full: number | null; est_incremental: number | null; estimate_method: string | null; estimate_gate: string | null; margin_tokens: number | null; base_request_id: string | null; base_input_tokens: number | null; base_output_tokens: number | null; new_ref_tokens: number | null; tokenizer_factor: number | null; trial_id: string; stage_id: string | null },
   byId: Map<string, RequestRow>,
   full: { ref: number | null; offset: number | null } | null,
 ): string[] {
@@ -174,10 +174,15 @@ function estimateProblems(
     }
     if (r.new_ref_tokens === null || r.tokenizer_factor === null || r.base_input_tokens === null || r.base_output_tokens === null) p.push("Teilwerte der inkrementellen Schätzung fehlen");
     else {
-      const i = r.base_input_tokens + r.base_output_tokens + Math.ceil(r.new_ref_tokens * r.tokenizer_factor);
-      if (i !== r.est_incremental) p.push(`inkrementelle Schätzung ${r.est_incremental} ≠ ${r.base_input_tokens} + ${r.base_output_tokens} + ⌈${r.new_ref_tokens} × ${r.tokenizer_factor}⌉ = ${i}`);
+      // Zuschlag ab v0.2.0 (älteres Kostenbuch: null = 0)
+      const m = r.margin_tokens ?? 0;
+      const i = r.base_input_tokens + r.base_output_tokens + Math.ceil(r.new_ref_tokens * r.tokenizer_factor) + m;
+      if (i !== r.est_incremental) p.push(`inkrementelle Schätzung ${r.est_incremental} ≠ ${r.base_input_tokens} + ${r.base_output_tokens} + ⌈${r.new_ref_tokens} × ${r.tokenizer_factor}⌉ + ${m} = ${i}`);
     }
-  } else if (r.est_incremental !== r.est_full) p.push("Rückfall, aber inkrementelle ≠ volle Schätzung");
+  } else {
+    if (r.est_incremental !== r.est_full) p.push("Rückfall, aber inkrementelle ≠ volle Schätzung");
+    if ((r.margin_tokens ?? 0) !== 0) p.push("Rückfall mit Zuschlag");
+  }
   const d = decisive(r.estimate_gate, r.est_full, r.est_incremental);
   if (r.est_input_tokens !== d) p.push(`entscheidende Schätzung ${r.est_input_tokens} ≠ ${r.estimate_gate ?? "full"}-Schätzung ${d}`);
   return p;
@@ -307,7 +312,7 @@ export function renderComparisonMarkdown(c: EstimateComparison, opts: { runLabel
   if (!c.available) return ["Kostenbuch vor v0.1.3: keine inkrementelle Schätzung protokolliert."];
   const out: string[] = [];
   out.push(
-    "Volle Schätzung: Referenz × Faktor (+ Aufschlag) über den ganzen Request. Inkrementelle Schätzung: nativer Input + nativer Output des vorherigen Requests derselben Unterhaltung + ⌈Faktor × Referenz der neuen Nachrichten⌉, sonst Rückfall auf die volle. Reserve = Schätzung − nativ.",
+    "Volle Schätzung: Referenz × Faktor (+ Aufschlag) über den ganzen Request. Inkrementelle Schätzung: nativer Input + nativer Output des vorherigen Requests derselben Unterhaltung + ⌈Faktor × Referenz der neuen Nachrichten⌉ + Sicherheitszuschlag (ab v0.2.0: 256 Token), sonst Rückfall auf die volle. Reserve = Schätzung − nativ.",
     "",
     "| Rolle | Modell | Requests | Gate | inkrementell | Rückfälle (Grund: Anzahl) |",
     "|---|---|---:|---|---:|---|",

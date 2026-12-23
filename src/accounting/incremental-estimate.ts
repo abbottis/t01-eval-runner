@@ -2,19 +2,28 @@ import { createHash } from "node:crypto";
 import { referenceInputTokens } from "./tokenizer.ts";
 
 /**
- * Inkrementelle Inputschätzung (v0.1.3, Schattenbetrieb; Entscheidungsvorlage Inputschätzung, Option E, Schritt 1).
+ * Inkrementelle Inputschätzung (Konzept 1.5, 7.4 Punkt 2; ab v0.2.0 die einzige entscheidende Regel; v0.1.3 Schattenbetrieb).
  *
  * Für einen Folge-Request derselben Unterhaltung (Trial + Stufe) hat der Anbieter den bisherigen Verlauf schon
  * gezählt: nativer Input des vorherigen Requests plus dessen nativer Output (inklusive Reasoning) ist der Teil, den
  * der neue Request wiederholt. Geschätzt wird nur der neue Teil, mit demselben Faktor wie die volle Schätzung:
  *
- *   inkrementell = nativer Input(vorher) + nativer Output(vorher) + ⌈Faktor × Referenz(Nachrichten nach der Antwort)⌉
+ *   inkrementell = nativer Input(vorher) + nativer Output(vorher) + ⌈Faktor × Referenz(Nachrichten nach der Antwort)⌉ + Zuschlag
  *
  * Der feste Aufschlag je Request (v0.1.2) wird nicht addiert: Er steckt im nativen Input des vorherigen Requests.
+ * Der Sicherheitszuschlag (v0.2.0) gilt nur für Fortsetzungen, für alle Modelle gleich (kein Profilfeld).
  * Der Proxy speichert dafür nur Hashes und Request-IDs, keine Inhalte.
  */
 
+/** Welche Schätzung entschied; in Kostenbüchern ab v0.2.0 immer `incremental`, `full` nur in Läufen v0.1.3/v0.1.4. */
 export type EstimateGate = "full" | "incremental";
+
+/**
+ * Fester Sicherheitszuschlag je Fortsetzung in Token (v0.2.0, Konzept 1.5, 7.4 Punkt 2; Freigabe Tobias 2026-12-23).
+ * Kleinste Reserve in den vier Prüfläufen 48–58 Token; 256 verschieben die Inputgrenze um 0,1–0,6 % und summieren sich
+ * nicht über Turns, weil jede Schätzung wieder vom nativen Verbrauch ausgeht. Setzung, kein Messergebnis.
+ */
+export const CONTINUATION_MARGIN_TOKENS = 256;
 
 /** `continuation`: inkrementell geschätzt; sonst der Grund, aus dem die volle Schätzung gilt. */
 export type EstimateReason = "continuation" | "first" | "prefix_mismatch" | "no_assistant" | "fields_changed" | "previous_unsettled";
@@ -109,8 +118,13 @@ export function planIncremental(
   };
 }
 
-/** Inkrementelle Schätzung aus ihren Teilen; bei Rückfall gilt die volle Schätzung. */
-export function incrementalEstimate(plan: IncrementalPlan, factor: number, estFull: number): number {
+/** Inkrementelle Schätzung aus ihren Teilen; bei Rückfall gilt die volle Schätzung (ohne Zuschlag). */
+export function incrementalEstimate(plan: IncrementalPlan, factor: number, estFull: number, margin = CONTINUATION_MARGIN_TOKENS): number {
   if (plan.reason !== "continuation") return estFull;
-  return plan.base_input_tokens! + plan.base_output_tokens! + Math.ceil(plan.new_ref_tokens! * factor);
+  return plan.base_input_tokens! + plan.base_output_tokens! + Math.ceil(plan.new_ref_tokens! * factor) + margin;
+}
+
+/** Zuschlag, der in einer Schätzung steckt: bei Fortsetzung der Runnerwert, sonst 0. */
+export function marginFor(plan: IncrementalPlan, margin = CONTINUATION_MARGIN_TOKENS): number {
+  return plan.reason === "continuation" ? margin : 0;
 }

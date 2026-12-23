@@ -99,16 +99,20 @@ const OUTPUT_OVERRUN_LABEL = "output_limit";
 /** Hinweis im Bericht, wenn die inkrementelle Schätzung entschied (v0.1.3, nur --dev) */
 export const ESTIMATE_TEST_MODE = "Prüfmodus, nicht veröffentlichbar";
 
-/** Schätzregel der Kandidaten-Inputtokens vor jedem Request (Konzept 7.4 Punkt 2, Aufschlag ab v0.1.2, Schattenbetrieb ab v0.1.3) */
+/** Schätzregel der Kandidaten-Inputtokens vor jedem Request (Konzept 7.4 Punkt 2; Aufschlag ab v0.1.2, Schattenbetrieb v0.1.3, eine Regel ab v0.2.0) */
 export function inputEstimateText(t: TokenizerManifest | undefined): string {
   if (!t) return "nicht im Laufdatensatz erfasst";
   const f = t.candidate.factor.toFixed(2).replace(".", ",");
   const offset = t.candidate.offset ?? 0;
   const full = offset > 0
-    ? `Referenz × ${f} + ${offset.toLocaleString("de-DE")} Token je Request (Aufschlag, Ergänzung zu Konzept 7.4)`
+    ? `Referenz × ${f} + ${offset.toLocaleString("de-DE")} Token je Request (Aufschlag${t.estimate_rule ? "" : ", Ergänzung zu Konzept 7.4"})`
     : `Referenz × ${f}`;
   const provisional = t.candidate.provisional ? ", Faktor vorläufig (nicht kalibriert)" : "";
   const stop = "eine Unterschätzung der entscheidenden Schätzung stoppt das Experiment";
+  if (t.estimate_rule) {
+    const margin = t.continuation_margin ? ` + ${t.continuation_margin.toLocaleString("de-DE")} Token Sicherheitszuschlag` : "";
+    return `${t.estimate_rule}: Setzt ein Request die Unterhaltung fort, gilt nativer Input und Output des vorherigen Requests + Referenz der neuen Nachrichten × ${f}${margin}; sonst ${full}${provisional}. Dieselbe Schätzung gilt für Reservierung und Inputgrenze; ${stop}`;
+  }
   if (t.estimate_gate === "incremental") {
     return `${ESTIMATE_TEST_MODE}: entscheidend ist die inkrementelle Schätzung (Folge-Request: nativer Input und Output des vorherigen Requests + Referenz der neuen Nachrichten × ${f}; sonst ${full})${provisional}; die volle Schätzung wird nur protokolliert; ${stop}`;
   }

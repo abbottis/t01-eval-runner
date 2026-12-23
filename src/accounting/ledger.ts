@@ -90,6 +90,8 @@ export interface EstimateDetail {
   base_input_tokens: number | null;
   base_output_tokens: number | null;
   new_ref_tokens: number | null;
+  /** Sicherheitszuschlag in der inkrementellen Schätzung (v0.2.0: 256 bei Fortsetzung, sonst 0) */
+  margin_tokens: number;
   /** Welche Schätzung über Reservierung und Inputlimit entschied */
   gate: EstimateGate;
 }
@@ -142,6 +144,8 @@ export interface RequestRow {
   base_output_tokens: number | null;
   new_ref_tokens: number | null;
   estimate_gate: EstimateGate | null;
+  /** Sicherheitszuschlag in est_incremental (ab v0.2.0: 256 bei Fortsetzung, sonst 0; null = älteres Kostenbuch, Zuschlag 0) */
+  margin_tokens: number | null;
   /** Nativer Input über der jeweiligen Schätzung (1/0); null bis zur Abrechnung oder ohne Schätzung */
   underestimated_full: number | null;
   underestimated_incremental: number | null;
@@ -194,6 +198,8 @@ export interface RejectionRow {
   base_output_tokens: number | null;
   tokenizer_factor: number | null;
   new_ref_tokens: number | null;
+  /** Sicherheitszuschlag in est_incremental (ab v0.2.0; null = älteres Kostenbuch) */
+  margin_tokens: number | null;
   /** Für diesen Request verlangter Outputrahmen (max_tokens nach Kappung) */
   requested_output_tokens: number | null;
   reserved_nano: number | null;
@@ -300,6 +306,7 @@ CREATE TABLE IF NOT EXISTS requests (
   underestimated_incremental INTEGER,
   reserved_output_tokens INTEGER,
   output_over_limit INTEGER,
+  margin_tokens INTEGER,
   started_ms INTEGER NOT NULL,
   finished_ms INTEGER
 );
@@ -327,6 +334,7 @@ CREATE TABLE IF NOT EXISTS rejections (
   base_output_tokens INTEGER,
   tokenizer_factor REAL,
   new_ref_tokens INTEGER,
+  margin_tokens INTEGER,
   requested_output_tokens INTEGER,
   reserved_nano INTEGER,
   used_requests INTEGER,
@@ -349,6 +357,8 @@ const ESTIMATE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["estimate_gate", "TEXT"], ["underestimated_full", "INTEGER"], ["underestimated_incremental", "INTEGER"],
   // v0.1.4: Mindest-Output der Reservierung und Überlauf über max_tokens
   ["reserved_output_tokens", "INTEGER"], ["output_over_limit", "INTEGER"],
+  // v0.2.0: Sicherheitszuschlag der Fortsetzung
+  ["margin_tokens", "INTEGER"],
 ];
 
 /**
@@ -384,6 +394,9 @@ export class Ledger {
     for (const [col, type] of ESTIMATE_COLUMNS) {
       if (!reqCols.has(col)) this.db.exec(`ALTER TABLE requests ADD COLUMN ${col} ${type}`);
     }
+    // Tabelle rejections aus v0.1.3/v0.1.4 ohne Zuschlagsspalte
+    const rejCols = new Set((this.db.prepare("PRAGMA table_info(rejections)").all() as Array<{ name: string }>).map((c) => c.name));
+    if (!rejCols.has("margin_tokens")) this.db.exec("ALTER TABLE rejections ADD COLUMN margin_tokens INTEGER");
   }
 
   close(): void {
@@ -505,8 +518,8 @@ export class Ledger {
              est_input_tokens, max_output_tokens, reserved_nano, dropped_params, ref_input_tokens, tokenizer_factor,
              tokenizer_offset, history_assistant, history_reasoning_details,
              est_full, est_incremental, estimate_method, estimate_reason, base_request_id, base_input_tokens, base_output_tokens,
-             new_ref_tokens, estimate_gate, reserved_output_tokens, started_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             new_ref_tokens, estimate_gate, reserved_output_tokens, margin_tokens, started_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           request_id,
@@ -536,6 +549,7 @@ export class Ledger {
           r.estimate?.new_ref_tokens ?? null,
           r.estimate?.gate ?? null,
           r.reserved_output_tokens ?? null,
+          r.estimate?.margin_tokens ?? null,
           r.now_ms,
         );
       return { ok: true, request_id } as const;
@@ -564,14 +578,14 @@ export class Ledger {
       .prepare(
         `INSERT INTO rejections (experiment_id, run_id, trial_id, task_id, stage_id, role, code, message, est_input_tokens, est_full,
            est_incremental, estimate_method, estimate_reason, estimate_gate, base_request_id, base_input_tokens, base_output_tokens, tokenizer_factor,
-           new_ref_tokens, requested_output_tokens, reserved_nano, used_requests, open_requests, used_input_tokens, used_input_native, used_output_tokens,
+           new_ref_tokens, margin_tokens, requested_output_tokens, reserved_nano, used_requests, open_requests, used_input_tokens, used_input_native, used_output_tokens,
            max_requests, max_input_tokens, max_output_tokens, rejected_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         t?.experiment_id ?? null, t?.run_id ?? null, x.trial_id, t?.task_id ?? null, x.stage_id, t?.role ?? null, x.code, x.message,
         x.est_input_tokens, est?.est_full ?? null, est?.est_incremental ?? null, est?.method ?? null, est?.reason ?? null, est?.gate ?? null,
-        est?.base_request_id ?? null, est?.base_input_tokens ?? null, est?.base_output_tokens ?? null, x.tokenizer_factor ?? null, est?.new_ref_tokens ?? null, x.requested_output_tokens, x.reserved_nano,
+        est?.base_request_id ?? null, est?.base_input_tokens ?? null, est?.base_output_tokens ?? null, x.tokenizer_factor ?? null, est?.new_ref_tokens ?? null, est?.margin_tokens ?? null, x.requested_output_tokens, x.reserved_nano,
         u?.n ?? null, u?.open ?? null, u?.inp ?? null, u?.native_inp ?? null, u?.outp ?? null,
         t?.max_requests ?? null, t?.max_input_tokens ?? null, t?.max_output_tokens ?? null, x.now_ms,
       );

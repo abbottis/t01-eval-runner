@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { type BaseRow, canonicalJson, fieldsHash, messageHashes, planIncremental } from "../src/accounting/incremental-estimate.ts";
+import { type BaseRow, CONTINUATION_MARGIN_TOKENS, canonicalJson, fieldsHash, messageHashes, planIncremental } from "../src/accounting/incremental-estimate.ts";
 import { Ledger } from "../src/accounting/ledger.ts";
 import { estimateFromReference, referenceInputTokens } from "../src/accounting/tokenizer.ts";
 import { reservationNano } from "../src/accounting/usage.ts";
@@ -38,7 +38,7 @@ const NEW_REF = referenceInputTokens({ messages: [TOOL] });
 const usage = (p: number, c: number) => ({ prompt_tokens: p, completion_tokens: c, total_tokens: p + c });
 const json = (id: string, p: number, c: number) => ({ kind: "json" as const, id, usage: usage(p, c) });
 const fullEst = (body: { messages: unknown[]; tools?: unknown[] }, f = 1.5, offset = 0) => estimateFromReference(referenceInputTokens(body), f, offset);
-const INCR = 100 + 20 + Math.ceil(NEW_REF * 1.5);
+const INCR = 100 + 20 + Math.ceil(NEW_REF * 1.5) + CONTINUATION_MARGIN_TOKENS;
 
 const harnesses: Harness[] = [];
 const tmp: string[] = [];
@@ -83,15 +83,15 @@ describe("Bausteine", () => {
   });
 });
 
-describe("Proxy im Schattenbetrieb (Gate voll)", () => {
-  it("erkennt die Fortsetzung, protokolliert beide Schätzungen, entscheidet mit der vollen", async () => {
+describe("Proxy (ab v0.2.0 entscheidet die inkrementelle Schätzung)", () => {
+  it("erkennt die Fortsetzung, protokolliert beide Schätzungen, entscheidet mit der inkrementellen samt Zuschlag", async () => {
     const h = await harness();
     const token = h.addTrial();
     h.fake.enqueue(json("g1", 100, 20), json("g2", 150, 5));
     expect((await h.chat(token, FIRST)).status).toBe(200);
     expect((await h.chat(token, SECOND)).status).toBe(200);
     const [a, b] = rows(h);
-    expect(a).toMatchObject({ estimate_method: "full", estimate_reason: "first", est_full: fullEst(FIRST), est_incremental: fullEst(FIRST), estimate_gate: "full", base_request_id: null });
+    expect(a).toMatchObject({ estimate_method: "full", estimate_reason: "first", est_full: fullEst(FIRST), est_incremental: fullEst(FIRST), est_input_tokens: fullEst(FIRST), estimate_gate: "incremental", margin_tokens: 0, base_request_id: null });
     expect(b).toMatchObject({
       estimate_method: "incremental",
       estimate_reason: "continuation",
@@ -101,8 +101,9 @@ describe("Proxy im Schattenbetrieb (Gate voll)", () => {
       new_ref_tokens: NEW_REF,
       est_full: fullEst(SECOND),
       est_incremental: INCR,
-      est_input_tokens: fullEst(SECOND),
-      estimate_gate: "full",
+      est_input_tokens: INCR,
+      margin_tokens: CONTINUATION_MARGIN_TOKENS,
+      estimate_gate: "incremental",
       underestimated_full: 0,
       underestimated_incremental: 0,
     });
@@ -124,6 +125,8 @@ describe("Proxy im Schattenbetrieb (Gate voll)", () => {
     const b = rows(h)[1]!;
     expect(b).toMatchObject({ estimate_method: "full", estimate_reason: reason, base_request_id: null, new_ref_tokens: null });
     expect(b.est_incremental).toBe(b.est_full);
+    // Rückfall: volle Schätzung, kein Zuschlag
+    expect(b).toMatchObject({ margin_tokens: 0, est_input_tokens: b.est_full });
   });
 
   it("vorheriger Request offen (Antwort ohne Usage): Rückfall", async () => {
@@ -162,33 +165,30 @@ describe("Proxy im Schattenbetrieb (Gate voll)", () => {
     ]);
   });
 
-  it("Unterschätzung der nicht entscheidenden Schätzung wird nur protokolliert", async () => {
-    const h = await harness();
-    const token = h.addTrial();
-    h.fake.enqueue(json("g1", 100, 20), json("g2", INCR + 1, 5));
-    await h.chat(token, FIRST);
-    await h.chat(token, SECOND);
-    expect(rows(h)[1]).toMatchObject({ underestimated_incremental: 1, underestimated_full: 0, input_underestimated: 0 });
-    expect(h.ledger.getExperiment(h.experimentId)!.halted_reason).toBeNull();
-  });
-
-  it("Lock-Modus: Schätzung, Reservierung und Entscheidung wie v0.1.2 (fester Testfall)", async () => {
+  it("erster Request wie v0.1.2 (volle Schätzung mit Aufschlag), Fortsetzung ohne Aufschlag; volle Schätzung entscheidet nicht mehr", async () => {
     for (const offset of [0, 1000]) {
       const h = await harness({ tokenizerFactor: 1.25, tokenizerOffset: offset });
       const token = h.addTrial();
       h.fake.enqueue(json("g1", 100, 20), json("g2", 150, 5));
       await h.chat(token, FIRST);
       await h.chat(token, SECOND);
-      for (const [r, body] of [[rows(h)[0]!, FIRST], [rows(h)[1]!, SECOND]] as const) {
-        const v012 = estimateFromReference(referenceInputTokens(body), 1.25, offset);
-        expect(r.est_input_tokens).toBe(v012);
-        expect(r.reserved_nano).toBe(reservationNano(v012, 50, TEST_PRICE));
-      }
-      // Limit zwischen inkrementeller und voller Schätzung: v0.1.2 lehnt ab, also auch v0.1.3 im Standard
+      const [a, b] = rows(h);
+      const v012 = estimateFromReference(referenceInputTokens(FIRST), 1.25, offset);
+      expect(a!.est_input_tokens).toBe(v012);
+      expect(a!.reserved_nano).toBe(reservationNano(v012, 50, TEST_PRICE));
+      const incr = 100 + 20 + Math.ceil(NEW_REF * 1.25) + CONTINUATION_MARGIN_TOKENS;
+      expect(b).toMatchObject({ est_input_tokens: incr, est_full: estimateFromReference(referenceInputTokens(SECOND), 1.25, offset) });
+      expect(b!.reserved_nano).toBe(reservationNano(incr, 50, TEST_PRICE));
+      // Limit zwischen inkrementeller und voller Schätzung: v0.1.x lehnte ab, v0.2.0 lässt zu
       const t2 = h.addTrial({ max_input_tokens: 100 + fullEst(SECOND, 1.25, offset) - 1 });
-      h.fake.enqueue(json("g3", 100, 20));
+      h.fake.enqueue(json("g3", 100, 20), json("g4", 150, 5));
       await h.chat(t2, FIRST);
-      const res = await h.chat(t2, SECOND);
+      expect((await h.chat(t2, SECOND)).status).toBe(200);
+      // Grenze knapp unter nativ verbraucht + inkrementeller Schätzung: abgelehnt
+      const t3 = h.addTrial({ max_input_tokens: 100 + incr - 1 });
+      h.fake.enqueue(json("g5", 100, 20));
+      await h.chat(t3, FIRST);
+      const res = await h.chat(t3, SECOND);
       expect(res.status).toBe(403);
       expect((await res.json()).error.code).toBe("input_limit");
     }
@@ -218,20 +218,9 @@ describe("Pi als Client", () => {
   });
 });
 
-describe("Gate inkrementell (nur Prüfläufe)", () => {
-  it("entscheidet mit der inkrementellen Schätzung und lässt den Request aus dem Lock-Testfall zu", async () => {
-    const h = await harness({ estimateGate: "incremental" });
-    const token = h.addTrial({ max_input_tokens: 100 + fullEst(SECOND) - 1 });
-    h.fake.enqueue(json("g1", 100, 20), json("g2", 150, 5));
-    await h.chat(token, FIRST);
-    expect((await h.chat(token, SECOND)).status).toBe(200);
-    const b = rows(h)[1]!;
-    expect(b).toMatchObject({ estimate_gate: "incremental", est_input_tokens: INCR, est_incremental: INCR });
-    expect(b.reserved_nano).toBe(reservationNano(INCR, 50, TEST_PRICE));
-  });
-
+describe("Stopp und CLI (v0.2.0)", () => {
   it("Stopp bei konstruierter Unterschätzung der entscheidenden Schätzung", async () => {
-    const h = await harness({ estimateGate: "incremental" });
+    const h = await harness();
     const token = h.addTrial();
     h.fake.enqueue(json("g1", 100, 20), json("g2", INCR + 1, 5));
     await h.chat(token, FIRST);
@@ -240,18 +229,26 @@ describe("Gate inkrementell (nur Prüfläufe)", () => {
     expect(h.ledger.getExperiment(h.experimentId)!.halted_reason).toMatch(/Inputschätzung unterschritten/);
   });
 
-  it("CLI: nur mit --dev, mit --lock Fehlercode", async () => {
+  it("der Zuschlag fängt eine Unterschätzung bis 256 Token ab", async () => {
+    const h = await harness();
+    const token = h.addTrial();
+    h.fake.enqueue(json("g1", 100, 20), json("g2", INCR, 5));
+    await h.chat(token, FIRST);
+    await h.chat(token, SECOND);
+    expect(rows(h)[1]).toMatchObject({ input_underestimated: 0, underestimated_incremental: 0 });
+    expect(h.ledger.getExperiment(h.experimentId)!.halted_reason).toBeNull();
+  });
+
+  it("CLI: --estimate-gate wird mit Hinweis abgelehnt, in jedem Modus", async () => {
     const base = ["--profile", "nicht-vorhanden", "--suite", "s", "--fx-eur-per-usd", "0.9", "--fx-source", "test"];
     const errs: string[] = [];
     const err = (s: string) => errs.push(s);
-    expect(await runEval([...base, "--lock", "l.json", "--estimate-gate", "incremental"], { err })).toBe(64);
-    expect(await runEval([...base, "--lock", "l.json", "--dev", "--estimate-gate", "incremental"], { err })).toBe(64);
-    expect(await runEval([...base, "--dev", "--estimate-gate", "sparsam"], { err })).toBe(64);
-    expect(errs.filter((e) => e.includes("nur mit --dev"))).toHaveLength(2);
-    expect(errs.at(-1)).toMatch(/full oder incremental/);
-    // Mit --dev ist die Option zulässig; der Aufruf scheitert erst am fehlenden Profil
-    errs.length = 0;
+    expect(await runEval([...base, "--lock", "l.json", "--estimate-gate", "full"], { err })).toBe(64);
     expect(await runEval([...base, "--dev", "--estimate-gate", "incremental"], { err })).toBe(64);
+    expect(errs).toHaveLength(2);
+    for (const e of errs) expect(e).toMatch(/entfällt ab Runner v0\.2\.0/);
+    errs.length = 0;
+    expect(await runEval([...base, "--dev"], { err })).toBe(64);
     expect(errs[0]).toMatch(/Profil nicht gefunden/);
   });
 });
@@ -259,7 +256,8 @@ describe("Gate inkrementell (nur Prüfläufe)", () => {
 describe("Abgelehnte Reservierungen und Bericht", () => {
   async function inputLimitRun() {
     const h = await harness();
-    const max = 100 + fullEst(SECOND) - 1;
+    // Grenze knapp unter nativ verbraucht + entscheidender (inkrementeller) Schätzung
+    const max = 100 + INCR - 1;
     const token = h.addTrial({ trial_id: "run-test-A2", max_input_tokens: max });
     h.fake.enqueue(json("g1", 100, 20));
     await h.chat(token, FIRST);
@@ -275,11 +273,12 @@ describe("Abgelehnte Reservierungen und Bericht", () => {
       task_id: "A2",
       role: "candidate",
       code: "input_limit",
-      est_input_tokens: fullEst(SECOND),
+      est_input_tokens: INCR,
       est_full: fullEst(SECOND),
       est_incremental: INCR,
       estimate_reason: "continuation",
-      estimate_gate: "full",
+      estimate_gate: "incremental",
+      margin_tokens: CONTINUATION_MARGIN_TOKENS,
       base_input_tokens: 100,
       base_output_tokens: 20,
       used_requests: 1,
@@ -310,7 +309,7 @@ describe("Abgelehnte Reservierungen und Bericht", () => {
     expect(trial.limit_stop?.code).toBe("input_limit");
     const detail = limitStopDetail(trial.limit_stop!)!;
     const de = (n: number) => n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-    expect(detail).toBe(`nativ 100 von ${de(max)} Input verbraucht, nächster Request geschätzt ${de(fullEst(SECOND))}, Methode voll`);
+    expect(detail).toBe(`nativ 100 von ${de(max)} Input verbraucht, nächster Request geschätzt ${de(INCR)}, Methode inkrementell`);
 
     const rec: TrialRecord = { task_id: "A2", title: "Marketingdaten", area: "knowledge_work", trial_id: "run-test-A2", status: "limit_stopped", reason: "input_limit", started_at: null, finished_at: null, elapsed_ms: null, grade: null };
     const ds = buildDataset([rec], report, null, new Map());
@@ -319,7 +318,7 @@ describe("Abgelehnte Reservierungen und Bericht", () => {
 
     const md = renderMarkdown(report);
     expect(md).toContain("## Schätzvergleich");
-    expect(md).toMatch(/\| run-test-A2 \| A2 \| – \| full \| .+ \| zugelassen \|/);
+    expect(md).toMatch(/\| run-test-A2 \| A2 \| – \| incremental \| .+ \| abgelehnt \|/);
     expect(md).toMatch(/Nachrechnung der Limitentscheidungen: 2 geprüft, 2 gleich, 0 abweichend/);
     expect(report.estimate_comparison.checks.failed).toBe(0);
   });
@@ -328,7 +327,7 @@ describe("Abgelehnte Reservierungen und Bericht", () => {
     const { h } = await inputLimitRun();
     const report = buildReport(h.ledger, h.experimentId, {} as RunManifest, {});
     expect(renderRequestsCsv(report).split("\n")[0]).toContain(
-      "est_full,est_incremental,estimate_method,estimate_reason,base_request_id,base_input_tokens,base_output_tokens,new_ref_tokens,estimate_gate,underestimated_full,underestimated_incremental,reserved_output_tokens,output_over_limit",
+      "est_full,est_incremental,estimate_method,estimate_reason,base_request_id,base_input_tokens,base_output_tokens,new_ref_tokens,estimate_gate,underestimated_full,underestimated_incremental,margin_tokens,reserved_output_tokens,output_over_limit",
     );
     const rej = renderRejectionsCsv(report).trim().split("\n");
     expect(rej).toHaveLength(2);
@@ -358,6 +357,13 @@ describe("Zeile Inputschätzung", () => {
     const dev = inputEstimateText(t({ estimate_gate: "incremental", incremental_shadow: true }));
     expect(dev).toMatch(/^Prüfmodus, nicht veröffentlichbar: entscheidend ist die inkrementelle Schätzung/);
   });
+  it("ab v0.2.0: eine Regel mit Fundstelle und Zuschlag, kein Prüfmodus", () => {
+    const v020 = inputEstimateText(t({ estimate_gate: "incremental", estimate_rule: "Konzept 1.5, 7.4 Punkt 2", continuation_margin: 256, candidate: { model: "m", factor: 1.25, offset: 1000, provisional: false } }));
+    expect(v020).toBe(
+      "Konzept 1.5, 7.4 Punkt 2: Setzt ein Request die Unterhaltung fort, gilt nativer Input und Output des vorherigen Requests + Referenz der neuen Nachrichten × 1,25 + 256 Token Sicherheitszuschlag; sonst Referenz × 1,25 + 1.000 Token je Request (Aufschlag). Dieselbe Schätzung gilt für Reservierung und Inputgrenze; eine Unterschätzung der entscheidenden Schätzung stoppt das Experiment",
+    );
+    expect(v020).not.toMatch(/Prüfmodus/);
+  });
 });
 
 describe("Kostenbuch-Migration und estimate-report", () => {
@@ -375,9 +381,30 @@ describe("Kostenbuch-Migration und estimate-report", () => {
       VALUES ('r1', 'alt', 'run', 't', 'A1', 'candidate', 'm/a', 'settled', 150, 10, 1, 0);`);
     db.close();
     const ledger = new Ledger(path);
-    expect(ledger.getRequest("r1")).toMatchObject({ est_full: null, est_incremental: null, estimate_method: null, estimate_gate: null, underestimated_incremental: null, reserved_output_tokens: null, output_over_limit: null });
+    expect(ledger.getRequest("r1")).toMatchObject({ est_full: null, est_incremental: null, estimate_method: null, estimate_gate: null, underestimated_incremental: null, reserved_output_tokens: null, output_over_limit: null, margin_tokens: null });
     expect(ledger.listRejections("alt")).toEqual([]);
     ledger.close();
+  });
+
+  it("ein Kostenbuch von v0.1.4 bekommt die Zuschlagsspalte auch in rejections; alte Zeilen gelten mit Zuschlag 0", async () => {
+    const h = await harness();
+    const token = h.addTrial({ trial_id: "run-x-A2", max_input_tokens: 100 + INCR - 1 });
+    h.fake.enqueue(json("g1", 100, 20));
+    await h.chat(token, FIRST);
+    await h.chat(token, SECOND);
+    // Zustand v0.1.4 an einer Kopie nachbilden: Spalte fehlt in beiden Tabellen
+    const dir = await mkdtemp(join(tmpdir(), "t01-ledger-v014-"));
+    tmp.push(dir);
+    const path = join(dir, "ledger.sqlite");
+    await copyFile(h.ledgerPath, path);
+    await copyFile(`${h.ledgerPath}-wal`, `${path}-wal`).catch(() => undefined);
+    const db = new DatabaseSync(path);
+    db.exec("ALTER TABLE rejections DROP COLUMN margin_tokens; ALTER TABLE requests DROP COLUMN margin_tokens;");
+    db.close();
+    const reopened = new Ledger(path);
+    expect(reopened.listRejections(h.experimentId)[0]).toMatchObject({ code: "input_limit", margin_tokens: null });
+    expect(reopened.listRequests(h.experimentId)[0]).toMatchObject({ margin_tokens: null });
+    reopened.close();
   });
 
   it("wertet Kostenbuch-Kopien offline aus und prüft die Abnahmekriterien", async () => {

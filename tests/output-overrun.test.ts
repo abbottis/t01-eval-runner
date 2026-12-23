@@ -155,6 +155,8 @@ describe("Screen: Trial über seinem Outputrahmen", () => {
     expect(summary[1]!.split(",").at(-1)).toBe("2");
     const pub = JSON.parse(await readFile(join(res.out_dir, "publication.json"), "utf8"));
     expect(pub.warnings).toContain("Route hält max_tokens nicht ein: 2 Antworten über max_tokens (A2)");
+    // v0.2.0: kein Prüfmodus mehr, die inkrementelle Schätzung ist die Regel
+    expect(pub.warnings.join(" ")).not.toMatch(/Prüfmodus/);
     const md = await readFile(join(res.out_dir, "report.md"), "utf8");
     expect(md).toContain("2 Antworten über max_tokens");
     // Der Grund trägt die Zahlen schon; die Detailzeile der nachfolgenden Ablehnung entfällt
