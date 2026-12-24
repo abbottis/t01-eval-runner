@@ -146,8 +146,57 @@ describe("npm run settle-open", () => {
     expect(JSON.stringify(s)).not.toContain(KEY);
     expect(logs.join("\n")).not.toContain(KEY);
 
-    // Zweiter Aufruf bucht nicht erneut
-    expect(await runSettleOpen(argv("--key-exclusive"), { fetchImpl: fetch, now: () => LATER, ...quiet })).toBe(3);
+    // Zweiter Aufruf ohne neue offene Requests bucht nichts und schreibt keine Datei
+    const errs: string[] = [];
+    expect(await runSettleOpen(argv("--key-exclusive"), { fetchImpl: fetch, now: () => LATER, log: () => {}, err: (x) => errs.push(x) })).toBe(3);
+    expect(errs.join()).toMatch(/keine offenen Requests/);
+    expect((await readdir(dir)).includes("settlement-2.json")).toBe(false);
+  });
+
+  it("bucht eine Folgeabrechnung nur für den neuen Rest und lässt den ersten Nachweis unverändert (v0.3.1)", async () => {
+    const path = join(dir, "ledger.sqlite");
+    seedLedger(path);
+    fake.key = { status: 200, body: { data: { usage: 1.176, byok_usage: 0 } } };
+    expect(await runSettleOpen(argv("--key-exclusive"), { fetchImpl: fetch, now: () => LATER, ...quiet })).toBe(0);
+    const first = await readFile(join(dir, "settlement.json"), "utf8");
+
+    // Verify-Fortsetzung im selben Kostenbuch: ein abgerechneter und ein offener Request
+    const T1 = LATER + 3_600_000;
+    const l = new Ledger(path);
+    l.registerTrial({ trial_id: "t-r2-A1", experiment_id: "exp-x", run_id: "verify-x", task_id: "A1", role: "candidate", model: "m", max_requests: 9, max_input_tokens: 1e6, max_output_tokens: 1e6, deadline_ms: T1 + 3_600_000 });
+    const s1 = l.reserve({ trial_id: "t-r2-A1", stage_id: null, est_input_tokens: 100, max_output_tokens: 100, reserved_nano: usdToNano(0.5), now_ms: T1 });
+    const s2 = l.reserve({ trial_id: "t-r2-A1", stage_id: null, est_input_tokens: 100, max_output_tokens: 100, reserved_nano: usdToNano(0.46), now_ms: T1 });
+    if (!s1.ok || !s2.ok) throw new Error("Reservierung");
+    l.settle(s1.request_id, { usage: usage(100, 50, 0.3), cost_nano: usdToNano(0.3), cost_source: "measured", generation_id: "g-3", raw_usage: null, now_ms: T1 });
+    l.close();
+
+    // Zu früh nach dem letzten Request: keine Buchung
+    fake.key = { status: 200, body: { data: { usage: 1.506, byok_usage: 0 } } };
+    expect(await runSettleOpen(argv("--key-exclusive"), { fetchImpl: fetch, now: () => T1 + 60_000, ...quiet })).toBe(3);
+    const logs: string[] = [];
+    const LATER2 = T1 + KEY_RESIDUAL_MIN_WAIT_MS + 120_000;
+    expect(await runSettleOpen(argv("--key-exclusive"), { fetchImpl: fetch, now: () => LATER2, log: (x) => logs.push(x), err: () => {} })).toBe(0);
+
+    expect(await readFile(join(dir, "settlement.json"), "utf8")).toBe(first);
+    const second = JSON.parse(await readFile(join(dir, "settlement-2.json"), "utf8"));
+    // Rest = 1,506 − (1,1 + 0,076 erste Abrechnung + 0,3) = 0,03 USD, nur auf den neuen offenen Request
+    expect(second).toMatchObject({ booked: true, settlement_index: 2, previous_settlements: ["settlement.json"], open_requests: 1 });
+    expect(second.residual_usd).toBeCloseTo(0.03, 9);
+    expect(second.allocations).toHaveLength(1);
+    expect(second.allocations[0].request_id).toBe(s2.request_id);
+    const baks = (await readdir(dir)).filter((f) => f.includes(".bak."));
+    expect(baks).toHaveLength(2);
+    expect(baks).toContain(second.backup);
+
+    const l2 = new Ledger(path);
+    expect(l2.listRequests("exp-x").filter((r) => r.status !== "settled")).toHaveLength(0);
+    const report = buildReport(l2, "exp-x", {} as never, {});
+    expect(report.budget.total.settled_usd).toBeCloseTo(1.506, 9);
+    l2.close();
+    const { loadSettlements } = await import("../src/accounting/settlement-files.ts");
+    expect((await loadSettlements(dir)).map((x) => x.file)).toEqual(["settlement.json", "settlement-2.json"]);
+    const { keyResidualWarning } = await import("../src/reporting/bundle.ts");
+    expect(keyResidualWarning(await loadSettlements(dir))).toMatch(/settlement\.json vom .* UTC: 0\.076000 USD auf 2 Request\(s\); settlement-2\.json vom .* UTC: 0\.030000 USD auf 1 Request\(s\)$/);
   });
 
   it("bucht im Probelauf und bei Ablehnung nichts", async () => {

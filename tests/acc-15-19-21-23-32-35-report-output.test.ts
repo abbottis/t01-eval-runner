@@ -311,6 +311,25 @@ describe("Abnahmetest 16: Neuauswertung mit npm run report", () => {
   });
 });
 
+describe("Budgetabbruch im Bericht (v0.3.1, Befund Grok-Verify 2026-12-23)", () => {
+  it("nennt Trials, die an der Budgetgrenze endeten, in publication.json", async () => {
+    run = await buildFixtureRun();
+    const t = run.result.trials.find((x) => x.task_id === "A5")!;
+    t.status = "limit_stopped";
+    t.reason = "budget_role";
+    const { read } = await render();
+    const pub = JSON.parse(await read("publication.json")) as Publication;
+    expect(pub.warnings).toContain(`1 Trial(s) durch die Budgetgrenze beendet (${t.trial_id}): gebundene Reservierungen zählen nach Konzept 7.4 Punkt 1 mit, der Abbruch sagt nichts über das Modell; kein Ersatz nach 7.1`);
+  });
+
+  it("ohne Budgetabbruch kein Hinweis", async () => {
+    run = await buildFixtureRun();
+    const { read } = await render();
+    const pub = JSON.parse(await read("publication.json")) as Publication;
+    expect(pub.warnings.join("\n")).not.toContain("Budgetgrenze");
+  });
+});
+
 describe("Reasoning-Deckel im Bericht (Befund C.6)", () => {
   it("nennt einen nicht verbindlichen Deckel und reine Reasoning-Antworten in Methodik, Tabelle, CSV und publication.json", async () => {
     run = await buildFixtureRun();

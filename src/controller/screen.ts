@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import type { CriterionResult, CriticalFlag, FxRate, HumanReview, RoutePrice, TaskEntry, TrialStatus } from "../../contracts/index.ts";
 import { CONTINUATION_MARGIN_TOKENS } from "../accounting/incremental-estimate.ts";
 import { Ledger, OUTPUT_OVERRUN_REASON } from "../accounting/ledger.ts";
@@ -13,6 +13,7 @@ import { piMaxTokensPerRequest } from "../pi/trial-session.ts";
 import { PROVISIONAL_TOKENIZER_FACTOR, type ResolvedProfile } from "../profile/load.ts";
 import { DEFAULT_REASONING_SHARE } from "../proxy/params.ts";
 import { ModelProxy } from "../proxy/server.ts";
+import { loadSettlements } from "../accounting/settlement-files.ts";
 import { writeRunReport } from "../reporting/bundle.ts";
 import { buildReport, type RunManifest } from "../reporting/report.ts";
 import { buildReviewList, loadHumanReviews } from "../reporting/review.ts";
@@ -558,7 +559,8 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       const humanReviews = verify ? await mergedReviews([verify.screen.dir, ...verify.priorVerifies.map((v) => v.dir), outDir]) : undefined;
       const review = buildReviewList(records, { current: pair ? { pair_id: pair.pair_id, pair_version: pair.pair_version, prompt_sha256: pair.judges.map((j) => j.prompt.sha256) } : null, ...(humanReviews ? { humanReviews } : {}) });
       // Pflichtausgabe (Konzept 11.4, Abnahmetest 15): Tabellen, Diagramme, report.html, publication.json
-      await writeRunReport({ outDir, result, report, review, renderer: { version: opts.runner.version, commit: opts.runner.commit } });
+      const settlements = await loadSettlements(dirname(ledgerPath));
+      await writeRunReport({ outDir, result, report, review, settlements, renderer: { version: opts.runner.version, commit: opts.runner.commit } });
     }
     return result;
   }

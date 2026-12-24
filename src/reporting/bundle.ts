@@ -10,7 +10,8 @@ import { missingGlyphs, parseGlyphWidths } from "./font-metrics.ts";
 import { FONT_FAMILY, FONT_FILES, loadFonts } from "./fonts.ts";
 import { type ReportData, renderRejectionsCsv, renderRequestsCsv } from "./report.ts";
 import { type ReviewList, renderReviewMarkdown } from "./review.ts";
-import { buildVerifySummary, renderVerifySummaryCsv } from "./verify-summary.ts";
+import { buildVerifySummary, isBudgetStop, renderVerifySummaryCsv } from "./verify-summary.ts";
+import type { SettlementSummary } from "../accounting/settlement-files.ts";
 
 /**
  * Pflichtausgabe eines Laufs (Konzept 11.4, Abnahmetest 15): JSON, CSV, Markdown, SVG, PNG, Diagrammspezifikationen,
@@ -21,6 +22,12 @@ import { buildVerifySummary, renderVerifySummaryCsv } from "./verify-summary.ts"
 
 export const PUBLICATION_VERSION = 1;
 
+/** Hinweis zur Kostenquelle Key-Restverbrauch mit allen gebuchten Abrechnungen (v0.3.1) */
+export function keyResidualWarning(settlements: SettlementSummary[]): string {
+  const list = settlements.map((s) => `${s.file} vom ${s.created_at.slice(0, 16).replace("T", " ")} UTC: ${s.residual_usd.toFixed(6)} USD auf ${s.open_requests} Request(s)`);
+  return `Kosten teilweise aus dem Key-Restverbrauch (Konzept 1.6, 7.4 Punkt 6): Tokens dieser Requests unbekannt${list.length ? `; ${list.join("; ")}` : ""}`;
+}
+
 export interface RunReportInput {
   outDir: string;
   result: Pick<ScreenResult, "experiment_id" | "run_id" | "coverage" | "stop_reason" | "trials">;
@@ -28,6 +35,8 @@ export interface RunReportInput {
   review: ReviewList;
   /** Bereich und Titel je Aufgabe für Läufe vor C.5 (aus dem Suite-Manifest) */
   taskInfo?: Map<string, TaskInfo>;
+  /** Gebuchte Schlussabrechnungen über den Key-Verbrauch im Ordner des Kostenbuchs (v0.3.1) */
+  settlements?: SettlementSummary[];
   /** Stand des Runners, der den Bericht erzeugt (bei Neuauswertung neuer als der Laufstand) */
   renderer: { version: string; commit: string };
 }
@@ -179,10 +188,12 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const openCost = rows.some((r) => r.open_requests > 0) || report.budget.total.open_usd > 0;
   const exhausted = rows.filter((r) => r.reasoning_exhausted > 0);
   const overLimit = rows.filter((r) => r.output_over_limit > 0);
+  const budgetStops = rows.filter(isBudgetStop);
   const warnings = [
     m.preset === "verify" ? "Verify: drei Versuche je Aufgabe einschließlich Screen, Einzelprofilbericht ohne Profilvergleich" : "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
     ...(m.verify?.condition_warnings ?? []),
-    ...(rows.some((r) => r.cost_sources.includes("key_residual")) ? ["Kosten teilweise aus dem Key-Restverbrauch (Konzept 1.6, 7.4 Punkt 6): Tokens dieser Requests unbekannt"] : []),
+    ...(rows.some((r) => r.cost_sources.includes("key_residual")) ? [keyResidualWarning(input.settlements ?? [])] : []),
+    ...(budgetStops.length ? [`${budgetStops.length} Trial(s) durch die Budgetgrenze beendet (${budgetStops.map((r) => r.trial_id).join(", ")}): gebundene Reservierungen zählen nach Konzept 7.4 Punkt 1 mit, der Abbruch sagt nichts über das Modell; kein Ersatz nach 7.1`] : []),
     ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
     ...(m.tokenizer?.estimate_gate === "incremental" && !m.tokenizer.estimate_rule ? ["Inputschätzung im Prüfmodus (--estimate-gate incremental), nicht zur Veröffentlichung"] : []),
     ...(m.runner_commit.endsWith("+dirty") || m.runner_commit === "unbekannt" ? [`Runnerstand nicht eindeutig: ${m.runner_commit}`] : []),

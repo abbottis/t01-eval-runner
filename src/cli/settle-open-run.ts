@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fetchKeyUsage, planKeyResidual, type SettlementPlan, settlementNote } from "../accounting/key-settlement.ts";
 import { Ledger } from "../accounting/ledger.ts";
+import { existingSettlements, settlementFile } from "../accounting/settlement-files.ts";
 import { nanoToUsd } from "../accounting/money.ts";
 import { backupStamp } from "../util/backup-stamp.ts";
 import { readProviderKey } from "./read-provider-key.ts";
@@ -14,10 +15,14 @@ import { runnerState } from "./runner-state.ts";
  * Schlussabrechnung offener Requests eines Laufs über den Restverbrauch des Keys (v0.3.0, Konzept 1.6, 7.4 Punkt 6).
  * Liest nur `GET /key`, erzeugt keinen Modellaufruf und keine Kosten. Vor der Buchung wird das Kostenbuch nach
  * `ledger.sqlite.bak.YYYYMMDD-HHMMSS` gesichert; Nachweis in `settlement.json` im Laufordner.
+ * Folgeabrechnung (v0.3.1): Bleiben danach weitere Requests offen (z. B. aus einer Verify-Fortsetzung im selben
+ * Kostenbuch), bucht ein weiterer Aufruf nur den neuen Rest (Key-Verbrauch minus alle abgerechneten Requests,
+ * frühere Key-Restbuchungen eingeschlossen) und schreibt `settlement-2.json`, `settlement-3.json` … mit eigener
+ * Sicherung; frühere Nachweise bleiben unverändert.
  * `--dry-run` rechnet und zeigt, bucht aber nichts. Der Schlüssel wird nie ausgegeben.
  */
 
-export const SETTLEMENT_FILE = "settlement.json";
+export { SETTLEMENT_FILE, settlementFile } from "../accounting/settlement-files.ts";
 
 export interface SettleDeps {
   fetchImpl?: typeof fetch;
@@ -75,10 +80,9 @@ export async function runSettleOpen(argv: string[], deps: SettleDeps = {}): Prom
     err(`Kein Kostenbuch: ${ledgerPath}`);
     return 64;
   }
-  if (!values["dry-run"] && (await exists(join(dir, SETTLEMENT_FILE)))) {
-    err(`${SETTLEMENT_FILE} liegt bereits vor; eine zweite Schlussabrechnung wird nicht gebucht`);
-    return 3;
-  }
+  // Folgeabrechnung (v0.3.1): frühere Nachweise bleiben, die nächste Nummer wird geschrieben
+  const previous = await existingSettlements(dir);
+  const index = previous.length + 1;
   const apiKey = await readProviderKey(resolve(values["key-file"]));
   const ledger = new Ledger(ledgerPath);
   try {
@@ -95,7 +99,7 @@ export async function runSettleOpen(argv: string[], deps: SettleDeps = {}): Prom
       key_exclusive: values["key-exclusive"]!,
       last_activity_ms: ledger.lastActivityMs(experimentId),
     });
-    const out = summary(plan);
+    const out = { settlement_index: index, previous_settlements: previous, ...summary(plan) };
     if (!plan.ok) {
       log(JSON.stringify({ ...out, booked: false }, null, 2));
       err(`keine Schlussabrechnung: ${plan.reasons.join("; ")}`);
@@ -115,7 +119,7 @@ export async function runSettleOpen(argv: string[], deps: SettleDeps = {}): Prom
     ledger.settleByKeyResidual(plan.allocations, { note: settlementNote(createdAt), now_ms: t });
     const runner = runnerState();
     const record = {
-      settlement_version: 1,
+      settlement_version: 2,
       rule: "Konzept 1.6, 7.4 Punkt 6 (Schlussabrechnung über den Key-Verbrauch)",
       created_at: createdAt,
       runner,
@@ -126,8 +130,10 @@ export async function runSettleOpen(argv: string[], deps: SettleDeps = {}): Prom
       ...out,
       booked: true,
     };
-    await writeFile(join(dir, SETTLEMENT_FILE), `${JSON.stringify(record, null, 2)}\n`);
-    log(JSON.stringify({ ...out, booked: true, settlement: join(dir, SETTLEMENT_FILE), backup }, null, 2));
+    const file = settlementFile(index);
+    // flag wx: eine gleichzeitig entstandene Datei wird nie überschrieben
+    await writeFile(join(dir, file), `${JSON.stringify(record, null, 2)}\n`, { flag: "wx" });
+    log(JSON.stringify({ ...out, booked: true, settlement: join(dir, file), backup }, null, 2));
     log(`Bericht des Laufs neu erzeugen: npm run report -- --run ${values.run}`);
     return 0;
   } finally {

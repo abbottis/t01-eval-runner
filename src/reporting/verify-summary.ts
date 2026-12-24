@@ -34,8 +34,18 @@ export interface VerifyTaskRow {
   /** Kandidatenkosten aller Versuche / Erfolge; null ohne Erfolg, bei offenen Kosten oder offenen Urteilen */
   cost_per_success_eur: number | null;
   tokens_per_success: number | null;
+  /** Versuche mit vollständig abgerechneten Kosten bzw. bekannten Tokens; unter `started` ist Median und Spanne leer (v0.3.1) */
+  cost_settled_attempts: number;
+  tokens_known_attempts: number;
+  /** Versuche, die an einer Budgetgrenze endeten (nicht am Modell) */
+  budget_stops: number;
   /** Kosten mindestens eines Versuchs aus dem Key-Restverbrauch (Tokens unbekannt) */
   key_residual: boolean;
+}
+
+/** Abbruch an einer Budgetgrenze des Experiments (Proxy-Ablehnung `budget_role` oder `budget_total`) */
+export function isBudgetStop(r: Pick<ResultRow, "status" | "reason">): boolean {
+  return r.status === "limit_stopped" && /^budget_(role|total)\b/.test(r.reason ?? "");
 }
 
 export function spread(values: Array<number | null>): Spread | null {
@@ -70,10 +80,14 @@ export function buildVerifySummary(ds: ResultDataset): VerifyTaskRow[] {
       pending_review: pending,
       aborted: count("limit_stopped"),
       infra_error: count("infra_error"),
-      statuses: rs.map((r) => r.status_label),
+      statuses: rs.map((r) => (isBudgetStop(r) ? `${r.status_label} (Budget)` : r.status_label)),
       elapsed_seconds: spread(started.map((r) => r.elapsed_seconds)),
-      cost_eur: spread(costs),
-      tokens: spread(tokens),
+      // v0.3.1: kein Median über einen Teil der Versuche; offen bleibt offen
+      cost_eur: allCost === null ? null : spread(costs),
+      tokens: allTokens === null ? null : spread(tokens),
+      cost_settled_attempts: costs.filter((c) => c !== null).length,
+      tokens_known_attempts: tokens.filter((t) => t !== null).length,
+      budget_stops: rs.filter(isBudgetStop).length,
       cost_per_success_eur: final && allCost !== null ? allCost / passed : null,
       tokens_per_success: final && allTokens !== null ? allTokens / passed : null,
       key_residual: rs.some((r) => r.cost_sources.includes("key_residual")),
@@ -104,6 +118,9 @@ const VERIFY_COLUMNS: Array<[string, (r: VerifyTaskRow) => unknown]> = [
   ["cost_per_success_eur", (r) => r.cost_per_success_eur],
   ["tokens_per_success", (r) => r.tokens_per_success],
   ["key_residual", (r) => r.key_residual],
+  ["cost_settled_attempts", (r) => r.cost_settled_attempts],
+  ["tokens_known_attempts", (r) => r.tokens_known_attempts],
+  ["budget_stops", (r) => r.budget_stops],
 ];
 
 /** Eine Zeile je Aufgabe; leere Zelle = unbekannt, nie 0. */

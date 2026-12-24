@@ -267,6 +267,28 @@ describe("Verify-Übersicht je Aufgabe", () => {
   });
 });
 
+describe("Verify-Übersicht mit offenen Kosten und Budgetabbruch (v0.3.1)", () => {
+  it("zeigt keinen Median über einen Teil der Versuche und kennzeichnet Budgetabbrüche", async () => {
+    const { buildVerifySummary, renderVerifySummaryCsv } = await import("../src/reporting/verify-summary.ts");
+    const { verifyRow } = await import("../src/reporting/document.ts");
+    const row = (attempt: number, status: string, reason: string | null, cost: number | null, open: number) => ({
+      task_id: "A6", title: "T", area: "technical", attempt, trial_id: `t${attempt}`, status, status_label: status === "passed" ? "bestanden" : "abgebrochen", reason, elapsed_seconds: 100,
+      cost_eur: cost, open_requests: open, input_tokens: open ? null : 1000, output_tokens: open ? null : 100, cost_sources: ["measured"],
+    });
+    const [r] = buildVerifySummary({ rows: [row(1, "passed", "20/20", 0.07, 0), row(2, "limit_stopped", "Bearbeitungszeit abgelaufen", 0.05, 1), row(3, "limit_stopped", "budget_role", 0.04, 0)], areas: [] } as never);
+    expect(r).toMatchObject({ cost_eur: null, tokens: null, cost_settled_attempts: 2, tokens_known_attempts: 2, budget_stops: 1 });
+    expect(r!.statuses).toEqual(["bestanden", "abgebrochen", "abgebrochen (Budget)"]);
+    const cells = verifyRow(r!);
+    expect(cells[2]).toBe("1: bestanden, 2: abgebrochen, 3: abgebrochen (Budget)");
+    expect(cells[4]).toBe("vorläufig: 2 von 3 Versuchen abgerechnet");
+    expect(cells[5]).toBe("unbekannt: 2 von 3 Versuchen bekannt");
+    expect(cells[6]).toBe("unbekannt");
+    const csv = renderVerifySummaryCsv([r!]).split("\n");
+    expect(csv[0]).toMatch(/,cost_settled_attempts,tokens_known_attempts,budget_stops$/);
+    expect(csv[1]).toMatch(/,,,,,,,,,false,2,2,1$/);
+  });
+});
+
 describe("Startregel der Fortsetzung (Abnahmetest 31)", () => {
   const budget = { currency: "EUR", target_total: 6, max_total: 9, candidate_max: 6, judge_max: 2, setup_max: 0.25, reserve: 0.75, screen_plan_basis: "worst_case_envelope", verify_plan_basis: "measured_screen_plus_remaining_forecast", verify_remaining_safety_factor: 1.5 } as never;
   const row = (run: string, role: string, usd: number, status = "settled") => ({ run_id: run, role, status, cost_nano: Math.round(usd * 1e9), reserved_nano: 0 }) as never;

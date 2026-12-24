@@ -25,7 +25,7 @@ import type { ScreenResult, TrialRecord } from "./screen.ts";
 type Budget = z.infer<typeof BudgetConfig>;
 
 /** Runner-Versionen, deren Trialpfad (Proxy, Schätzung, Reservierung, Adapter, Grader, Judges) dem aktuellen gleicht */
-export const TRIAL_PATH_COMPATIBLE_RUNNERS: readonly string[] = ["0.2.0", "0.3.0"];
+export const TRIAL_PATH_COMPATIBLE_RUNNERS: readonly string[] = ["0.2.0", "0.3.0", "0.3.1"];
 
 /** Runden eines Verify einschließlich Screen (Konzept 7.1): Screen = Runde 1, Verify ergänzt 2 und 3 */
 export const VERIFY_ROUNDS: readonly number[] = [2, 3];
