@@ -233,15 +233,15 @@ export function verifyRow(r: VerifyTaskRow): string[] {
     `${r.passed} von ${r.attempts}${r.pending_review ? `, ${r.pending_review} offen` : ""}`,
     r.statuses.map((s, i) => `${i + 1}: ${s}`).join(", "),
     spreadText(r.elapsed_seconds, (v) => minutes(v)),
-    spreadText(r.cost_eur, (v) => eur(v)) + (r.key_residual ? " (teils Key-Restverbrauch)" : ""),
-    spreadText(r.tokens, (v) => deNumber(v, 0)),
+    (r.cost_settled_attempts < r.started ? `vorläufig: ${r.cost_settled_attempts} von ${r.started} Versuchen abgerechnet` : spreadText(r.cost_eur, (v) => eur(v))) + (r.key_residual ? " (teils Key-Restverbrauch)" : ""),
+    r.tokens_known_attempts < r.started ? `unbekannt: ${r.tokens_known_attempts} von ${r.started} Versuchen bekannt` : spreadText(r.tokens, (v) => deNumber(v, 0)),
     perSuccess(r.cost_per_success_eur, (v) => eur(v)),
     perSuccess(r.tokens_per_success, (v) => deNumber(v, 0)),
   ];
 }
 
 const VERIFY_NOTE =
-  "Median und Spanne über alle gestarteten Versuche; abgebrochene Versuche zählen bei Zeit und Kosten mit. Kosten und Tokens je Erfolg teilen den Aufwand aller Versuche durch die Erfolge. Keine P95 und keine Zuverlässigkeitsaussage aus drei Versuchen.";
+  "Median und Spanne über alle gestarteten Versuche; abgebrochene Versuche zählen bei Zeit und Kosten mit. Kosten und Tokens je Erfolg teilen den Aufwand aller Versuche durch die Erfolge. Keine P95 und keine Zuverlässigkeitsaussage aus drei Versuchen. Sind Kosten oder Tokens eines Versuchs offen, steht kein Median. „abgebrochen (Budget)“: Der Trial endete an der Budgetgrenze des Experiments; das sagt nichts über das Modell.";
 
 function budgetRows(r: ReportData): string[][] {
   const b = r.budget;
