@@ -5,7 +5,7 @@
 // 35 deterministisches Rendern · 16 Neuauswertung über `npm run report` ohne Inference.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,8 @@ import { checkEmbeddedFont, checkOffline } from "../src/reporting/checks.ts";
 import { type Publication, writeRunReport } from "../src/reporting/bundle.ts";
 import { buildDataset } from "../src/reporting/dataset.ts";
 import { loadFonts } from "../src/reporting/fonts.ts";
+import { buildReviewList, effectiveStatus } from "../src/reporting/review.ts";
+import { buildVerifySummary } from "../src/reporting/verify-summary.ts";
 import { buildFixtureRun, FIXTURE_TRIALS, type FixtureRun } from "./fakes/report-fixture.ts";
 
 let run: FixtureRun | null = null;
@@ -296,7 +298,6 @@ describe("Abnahmetest 16: Neuauswertung mit npm run report", () => {
     // Menschliche Prüfung nachträglich: erscheint als „menschlich geprüft“, Judgewerte bleiben
     await mkdir(join(first.outDir, "reviews"), { recursive: true });
     const trial = run!.result.trials.find((t) => t.task_id === "A2")!.trial_id!;
-    const { writeFile } = await import("node:fs/promises");
     await writeFile(join(first.outDir, "reviews", `${trial}.json`), JSON.stringify({ review_version: 1, trial_id: trial, reviewer: "Tobias", reviewed_at: "2026-11-23T12:00:00Z", criteria: [{ id: "C9", points: 2, reason: "Beleg vorhanden" }], critical_flags: [{ id: "invented_figure", confirmed: false, reason: "Quelle S. 3" }] }));
     expect(await runReport(["--run", first.outDir], { renderer: RENDERER, log: () => {}, err: (s) => out.push(s) })).toBe(0);
     const csv = parseCsv(await first.read("summary.csv")).find((r) => r.task_id === "A2")!;
@@ -308,6 +309,105 @@ describe("Abnahmetest 16: Neuauswertung mit npm run report", () => {
     run = await buildFixtureRun({ withAreaInRecords: false });
     await expect(writeRunReport({ outDir: join(run.dir, "x"), result: run.result, report: run.report, review: run.review, renderer: RENDERER })).rejects.toThrow(/Bereich und Titel fehlen für A1/);
     await rm(join(run.dir, "x"), { recursive: true, force: true });
+  });
+});
+
+describe("Menschliche Prüfung in den Zählungen (v0.3.2, Konzept 6.2)", () => {
+  const review = (trial_id: string, o: { criteria?: Array<[string, 0 | 1 | 2]>; flags?: Array<[string, boolean]> }) =>
+    ({
+      review_version: 1, trial_id, reviewer: "Tobias", reviewed_at: "2026-11-23T12:00:00Z", note: "Belege gelesen",
+      criteria: (o.criteria ?? []).map(([id, points]) => ({ id, points, reason: "geprüft" })),
+      critical_flags: (o.flags ?? []).map(([id, confirmed]) => ({ id, confirmed, reason: "geprüft" })),
+    }) as const;
+
+  /** Schreibt die Prüfung, baut den Bericht über `npm run report` neu und liest die Ausgaben */
+  async function rerender(taskId: string, o: Parameters<typeof review>[1]) {
+    const first = await render();
+    const before = await first.read("results.json");
+    const trial = run!.result.trials.find((t) => t.task_id === taskId)!.trial_id!;
+    await mkdir(join(first.outDir, "reviews"), { recursive: true });
+    await writeFile(join(first.outDir, "reviews", `${trial}.json`), JSON.stringify(review(trial, o)));
+    const errors: string[] = [];
+    expect(await runReport(["--run", first.outDir], { renderer: RENDERER, log: () => {}, err: (s) => errors.push(s) }), errors.join()).toBe(0);
+    expect(await first.read("results.json")).toBe(before);
+    const md = await first.read("report.md");
+    return {
+      trial,
+      md,
+      html: await first.read("report.html"),
+      row: parseCsv(await first.read("summary.csv")).find((r) => r.task_id === taskId)!,
+      report: JSON.parse(await first.read("report.json")) as FixtureRun["report"],
+      pub: JSON.parse(await first.read("publication.json")) as Publication,
+      chart: await first.read("chart-specs/ergebnis-knowledge_work.json"),
+    };
+  }
+
+  it("löst einen offenen Fall als bestanden auf; der automatische Status bleibt sichtbar", async () => {
+    const r = await rerender("A2", { criteria: [["C9", 2]], flags: [["invented_figure", false]] });
+    expect(r.row).toMatchObject({ status: "passed", status_automatic: "pending_review", review_status: "checked", score: "16", human_score: "18", human_pass: "true", judge_a: "18", judge_b: "14" });
+    expect(r.report.status_counts).toMatchObject({ passed: 3, failed: 1, pending_review: 0, limit_stopped: 1 });
+    expect(r.report.outcome).toMatchObject({ passed: 3, failed: 1, pending_review: 0, success_rate: 0.75, final: true });
+    expect(r.report.trials.find((t) => t.trial_id === r.trial)).toMatchObject({ status: "passed", status_automatic: "pending_review" });
+    expect(r.report.trials.find((t) => t.task_id === "A1")).not.toHaveProperty("status_automatic");
+    expect(r.pub.review_status).toEqual({ open_cases: 0, must_review: [], human_checked: 1 });
+    expect(r.pub.judging.open_conflicts).toEqual([]);
+    expect(r.pub.warnings.join()).not.toMatch(/Bestehensentscheidung/);
+    for (const doc of [r.md, r.html]) {
+      expect(doc).toContain("bestanden 3, offene Bestehensurteile 0");
+      expect(doc).toContain("bestanden (menschliche Prüfung; automatisch: vorläufig");
+      expect(doc).not.toContain("Solange Fälle offen sind");
+      expect(doc).toContain("Keine offenen Prüffälle.");
+      expect(doc).toContain("Menschlich geprüfte Fälle");
+      expect(doc).toContain("Tobias, 2026-11-23T12:00:00Z");
+    }
+    expect(r.md).toContain("| passed (geprüft; automatisch pending_review) |");
+    expect(r.chart).toContain("bestanden · 18/20*");
+    expect(r.chart).toContain("* menschlich geprüft");
+  });
+
+  it("löst einen offenen Fall als nicht bestanden auf, wenn das Flag bestätigt ist", async () => {
+    const r = await rerender("A2", { criteria: [["C9", 2]], flags: [["invented_figure", true]] });
+    expect(r.row).toMatchObject({ status: "failed", status_automatic: "pending_review", human_score: "18", human_pass: "false" });
+    expect(r.report.outcome).toMatchObject({ passed: 2, failed: 2, pending_review: 0, success_rate: 0.5, final: true });
+    expect(r.md).toContain("bestanden 2, offene Bestehensurteile 0");
+  });
+
+  it("dreht ein automatisches Ergebnis in Tabellen, Kopfzeile und Betreiberteil", async () => {
+    const r = await rerender("A1", { criteria: [["C5", 0], ["C6", 0]] });
+    expect(r.row).toMatchObject({ status: "failed", status_automatic: "passed", score: "18", human_score: "14" });
+    expect(r.report.status_counts).toMatchObject({ passed: 1, failed: 2, pending_review: 1 });
+    expect(r.md).toContain("bestanden 1, offene Bestehensurteile 1");
+  });
+
+  it("entscheidet nicht, solange die Prüfung ein Flag oder einen Konflikt auslässt", async () => {
+    const r = await rerender("A2", { criteria: [["C9", 2]] });
+    expect(r.row).toMatchObject({ status: "pending_review", review_status: "needs_review", human_pass: "" });
+    expect(r.pub.review_status).toEqual({ open_cases: 1, must_review: [r.trial], human_checked: 0 });
+    expect(r.md).toContain("Prüfung von Tobias unvollständig, nicht entschieden: invented_figure");
+  });
+
+  it("macht aus einem abgebrochenen Trial nie ein Ergebnis", async () => {
+    expect(effectiveStatus("limit_stopped", { pass: true })).toBe("limit_stopped");
+    expect(effectiveStatus("infra_error", { pass: true })).toBe("infra_error");
+    expect(effectiveStatus("not_run", { pass: true })).toBe("not_run");
+    run = await buildFixtureRun();
+    const t = run.result.trials.find((x) => x.task_id === "A1")!;
+    t.status = "limit_stopped";
+    t.reason = "Bearbeitungszeit abgelaufen";
+    const { trial_id } = t;
+    const list = buildReviewList(run.result.trials, { current: null, humanReviews: new Map([[trial_id!, review(trial_id!, {}) as never]]) });
+    const ds = buildDataset(run.result.trials, run.report, list, new Map());
+    const row = ds.rows.find((x) => x.task_id === "A1")!;
+    expect(row).toMatchObject({ status: "limit_stopped", aborted: true, human_decided: false, human_pass: true });
+    expect(ds.areas[0]).toMatchObject({ passed: 0, aborted: 2 });
+  });
+
+  it("Verify-Tabelle zählt das geprüfte Ergebnis und kennzeichnet den Versuch", async () => {
+    run = await buildFixtureRun();
+    const id = run.result.trials.find((x) => x.task_id === "A2")!.trial_id!;
+    const list = buildReviewList(run.result.trials, { current: null, humanReviews: new Map([[id, review(id, { criteria: [["C9", 2]], flags: [["invented_figure", true]] }) as never]]) });
+    const row = buildVerifySummary(buildDataset(run.result.trials, run.report, list, new Map())).find((r) => r.task_id === "A2")!;
+    expect(row).toMatchObject({ passed: 0, failed: 1, pending_review: 0, human_checked: 1, statuses: ["nicht bestanden (geprüft)"] });
   });
 });
 

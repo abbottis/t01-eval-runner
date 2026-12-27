@@ -3,7 +3,7 @@ import { OUTPUT_OVERRUN_REASON } from "../accounting/ledger.ts";
 import type { TrialRecord } from "../controller/screen.ts";
 import { limitStopDetail } from "./estimate-comparison.ts";
 import type { ReportData } from "./report.ts";
-import type { ReviewList } from "./review.ts";
+import { effectiveStatus, type ReviewList } from "./review.ts";
 
 /**
  * Berichtsdatensatz (Konzept 8.3, 11.3): eine Zeile je geplantem Trial. Aus genau diesen Zeilen entstehen
@@ -35,8 +35,13 @@ export interface ResultRow {
   /** 1-basiert je Aufgabe; im Screen immer 1 */
   attempt: number;
   trial_id: string | null;
+  /** Status für alle Zählungen: Ergebnis der menschlichen Prüfung, sonst der automatische Status (v0.3.2) */
   status: TrialStatus;
   status_label: string;
+  /** Automatischer Status aus `results.json` */
+  status_automatic: TrialStatus;
+  /** Eine menschliche Prüfung hat über `status` entschieden */
+  human_decided: boolean;
   /** Abbruch durch Zeit-, Token- oder Requestgrenze (Konzept 9): kein Erfolg und kein Kürze- oder Effizienzwert (Abnahmetest 19) */
   aborted: boolean;
   reason: string | null;
@@ -116,14 +121,17 @@ export function buildDataset(records: TrialRecord[], report: ReportData | null, 
     const score = judged ? judged.total : sc && sc.open_criteria.length === 0 && sc.unaccounted_points === 0 ? sc.total : null;
     const critical = judged?.critical ?? sc?.critical ?? [];
     const costUsd = cost?.cost_usd ?? null;
+    const status = effectiveStatus(r.status, rv?.human);
     return {
       task_id: r.task_id,
       title: info.title,
       area: info.area,
       attempt,
       trial_id: r.trial_id,
-      status: r.status,
-      status_label: STATUS_LABELS[r.status],
+      status,
+      status_label: STATUS_LABELS[status],
+      status_automatic: r.status,
+      human_decided: Boolean(rv?.human) && (status === "passed" || status === "failed"),
       aborted: r.status === "limit_stopped",
       reason: r.reason,
       review_status: rv?.review_status ?? judged?.review_status ?? null,
@@ -208,6 +216,8 @@ const SUMMARY_COLUMNS: Array<[string, (r: ResultRow) => unknown]> = [
   ["reason", (r) => r.reason],
   ["limit_detail", (r) => r.limit_detail],
   ["output_over_limit", (r) => r.output_over_limit],
+  // v0.3.2: `status` ist das geprüfte Ergebnis, wenn eine menschliche Prüfung vorliegt
+  ["status_automatic", (r) => r.status_automatic],
 ];
 
 function csvCell(v: unknown): string {

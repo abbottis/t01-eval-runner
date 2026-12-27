@@ -41,6 +41,8 @@ export interface VerifyTaskRow {
   budget_stops: number;
   /** Kosten mindestens eines Versuchs aus dem Key-Restverbrauch (Tokens unbekannt) */
   key_residual: boolean;
+  /** Versuche, über die eine menschliche Prüfung entschieden hat (v0.3.2) */
+  human_checked: number;
 }
 
 /** Abbruch an einer Budgetgrenze des Experiments (Proxy-Ablehnung `budget_role` oder `budget_total`) */
@@ -80,7 +82,7 @@ export function buildVerifySummary(ds: ResultDataset): VerifyTaskRow[] {
       pending_review: pending,
       aborted: count("limit_stopped"),
       infra_error: count("infra_error"),
-      statuses: rs.map((r) => (isBudgetStop(r) ? `${r.status_label} (Budget)` : r.status_label)),
+      statuses: rs.map((r) => (isBudgetStop(r) ? `${r.status_label} (Budget)` : r.human_decided ? `${r.status_label} (geprüft)` : r.status_label)),
       elapsed_seconds: spread(started.map((r) => r.elapsed_seconds)),
       // v0.3.1: kein Median über einen Teil der Versuche; offen bleibt offen
       cost_eur: allCost === null ? null : spread(costs),
@@ -91,6 +93,7 @@ export function buildVerifySummary(ds: ResultDataset): VerifyTaskRow[] {
       cost_per_success_eur: final && allCost !== null ? allCost / passed : null,
       tokens_per_success: final && allTokens !== null ? allTokens / passed : null,
       key_residual: rs.some((r) => r.cost_sources.includes("key_residual")),
+      human_checked: rs.filter((r) => r.human_decided).length,
     };
   });
 }
@@ -121,6 +124,7 @@ const VERIFY_COLUMNS: Array<[string, (r: VerifyTaskRow) => unknown]> = [
   ["cost_settled_attempts", (r) => r.cost_settled_attempts],
   ["tokens_known_attempts", (r) => r.tokens_known_attempts],
   ["budget_stops", (r) => r.budget_stops],
+  ["human_checked", (r) => r.human_checked],
 ];
 
 /** Eine Zeile je Aufgabe; leere Zelle = unbekannt, nie 0. */

@@ -53,21 +53,25 @@ export async function runReport(argv: string[], deps: ReportDeps = {}): Promise<
     for (const t of parsed.data.tasks) taskInfo.set(t.task_id, { task_id: t.task_id, title: t.title, area: t.area });
   }
   const statuses = Object.fromEntries(result.trials.filter((t) => t.trial_id).map((t) => [t.trial_id!, t.status]));
-  // Verify (v0.3.0): gemeinsames Kostenbuch im Screen-Ordner
-  const ledgerFile = result.verify ? resolve(dir, result.verify.ledger_path) : join(dir, "ledger.sqlite");
-  const ledger = new Ledger(ledgerFile);
-  let report: ReportData;
-  try {
-    report = buildReport(ledger, result.experiment_id, previous.manifest, statuses);
-  } finally {
-    ledger.close();
-  }
   // Aktuelle Judgeversion = die des Laufs; abweichende Versionen einzelner Trials werden markiert, nie nachbewertet
   const j = result.trials.find((t) => t.grade?.judging?.pair_id)?.grade?.judging;
   const current = j?.pair_id && j.pair_version ? { pair_id: j.pair_id, pair_version: j.pair_version, prompt_sha256: j.prompt_sha256 } : null;
   // Verify: Prüfungen aus dem Screen-Ordner gelten weiter, eigene gehen vor
   const humanReviews = result.verify ? await mergedReviews([dirname(resolve(dir, result.verify.ledger_path)), dir]) : await loadHumanReviews(dir);
   const review = buildReviewList(result.trials, { current, humanReviews });
+  // Verify (v0.3.0): gemeinsames Kostenbuch im Screen-Ordner
+  const ledgerFile = result.verify ? resolve(dir, result.verify.ledger_path) : join(dir, "ledger.sqlite");
+  const ledger = new Ledger(ledgerFile);
+  let report: ReportData;
+  try {
+    report = buildReport(ledger, result.experiment_id, previous.manifest, statuses, {
+      review,
+      // Screen: nur der eigene Lauf, auch wenn ein Verify dasselbe Kostenbuch nutzt; Verify: ganzes Experiment
+      ...(result.verify ? {} : { run: { run_id: result.run_id, stop_reason: result.stop_reason } }),
+    });
+  } finally {
+    ledger.close();
+  }
   try {
     const settlements = await loadSettlements(dirname(ledgerFile));
     const out = await writeRunReport({ outDir: dir, result, report, review, taskInfo, settlements, renderer: deps.renderer ?? runnerState() });

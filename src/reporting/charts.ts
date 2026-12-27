@@ -66,9 +66,15 @@ function baseConfig(): Record<string, unknown> {
 }
 
 function scoreText(r: ResultRow): string {
+  if (r.human_decided && r.human_score !== null && r.max_points !== null) return `${dePoints(r.human_score)}/${r.max_points}*`;
   if (r.score !== null && r.max_points !== null) return `${dePoints(r.score)}/${r.max_points}`;
   if (r.status === "pending_review") return "Punkte offen";
   return "";
+}
+
+function scoreDescription(r: ResultRow): string {
+  if (r.human_decided && r.human_score !== null && r.max_points !== null) return ` ${dePoints(r.human_score)} von ${r.max_points} (menschlich geprüft)`;
+  return r.score !== null && r.max_points !== null ? ` ${dePoints(r.score)} von ${r.max_points}` : "";
 }
 
 function matrixSpec(rows: ResultRow[], areaLabel: string): ChartDef["spec"] {
@@ -84,7 +90,7 @@ function matrixSpec(rows: ResultRow[], areaLabel: string): ChartDef["spec"] {
   });
   return {
     $schema: VEGA_LITE_SCHEMA,
-    title: { text: `Ergebnisübersicht – ${areaLabel}`, subtitle: "Status je Aufgabe und Versuch; Punkte als Endwert (technisch plus 1:1-Mittelwert der Judges)" },
+    title: { text: `Ergebnisübersicht – ${areaLabel}`, subtitle: `Status je Aufgabe und Versuch; Punkte als Endwert (technisch plus 1:1-Mittelwert der Judges)${rows.some((r) => r.human_decided) ? "; * menschlich geprüft" : ""}` },
     width: CHART_WIDTH - 260,
     height: { step: ROW_STEP + 6 },
     padding: 16,
@@ -192,7 +198,7 @@ export function buildCharts(ds: ResultDataset, opts: { eurPerUsd: number | null 
       kind: "ergebnis",
       area: id,
       title: `Ergebnisübersicht – ${label}`,
-      description: `Status je Aufgabe im Bereich ${label}: ${rows.map((r) => `${r.task_id} ${r.status_label}${r.score !== null && r.max_points !== null ? ` ${dePoints(r.score)} von ${r.max_points}` : ""}`).join(", ")}.`,
+      description: `Status je Aufgabe im Bereich ${label}: ${rows.map((r) => `${r.task_id} ${r.status_label}${scoreDescription(r)}`).join(", ")}.`,
       spec: matrixSpec(rows, label),
     });
     charts.push({
