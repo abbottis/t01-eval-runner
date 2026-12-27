@@ -1,14 +1,61 @@
 # t01-eval-runner
 
-Ausführungssoftware für T01 Praxis-Eval: CLI, lokaler Modell-Proxy, Kostenkontrolle, Provideradapter, Pi-/n8n-Anbindung und Berichtserzeugung.
+Ausführungssoftware für den T01 Praxis-Eval auf [t01.li](https://t01.li): Sprachmodelle bearbeiten sieben Arbeitsaufgaben, der Runner misst Kosten, Laufzeit und Ergebnis und erzeugt den Bericht.
 
-Die Testsuite (Aufgaben, Quellen, Rubriken, Referenzen) liegt getrennt in `t01-praxis-eval` und wird nur über Manifest und Lockfile geladen.
+Die Aufgaben, Quellen, Rubriken und Referenzen liegen getrennt in [`t01-praxis-eval`](https://github.com/abbottis/t01-praxis-eval). Der Runner lädt sie nur über Manifest und Lockfile mit Prüfsumme. Die Suite wird mit dem ersten Bericht öffentlich.
 
-- Stand und Abnahme: [`SPEC.md`](SPEC.md)
+## Aufbau
+
+- **Proxy:** einziger Modellzugang für Kandidaten und Judges. Er reserviert Budget vor jedem Request, setzt Limits durch und führt das Kostenbuch.
+- **Isolation:** Jeder Versuch läuft in eigenen Containern. Sie erreichen den Proxy und die freigegebenen Testdaten, sonst nichts. Der API-Key bleibt im Proxy.
+- **Bewertung:** Technische Kriterien prüfen feste Programme. Inhaltliche Kriterien bewerten zwei Judges mit gleichem Gewicht.
+- **Bericht:** Markdown, HTML, CSV, JSON, SVG und PNG aus den Rohdaten des Laufs.
+
+## Ergebnisse nachvollziehen
+
+Jeder veröffentlichte Bericht nennt Runner-Version, Suite-Version und die Prüfsumme des Suite-Pakets. Die Tabelle unter [Kompatibilität](#kompatibilität-konzept-124) zeigt, welche Stände zusammengehören.
+
+Code und Tests lassen sich ohne API-Key prüfen. Nötig ist Node 22 ab 22.13:
+
+```sh
+git clone https://github.com/abbottis/t01-eval-runner.git
+cd t01-eval-runner
+npm ci
+npm run check
+```
+
+Aus dem vollständigen Laufordner lässt sich ein Bericht neu erzeugen, ohne Modell- und Netzaufruf:
+
+```sh
+npm run report -- --run <laufordner>
+```
+
+## Eigener Lauf
+
+**Ein eigener Lauf verursacht API-Kosten.** Das Budget steht im Profil. Der Runner startet nicht, wenn das Restlimit des Keys darunter liegt oder die Suite nicht zum Lockfile passt.
+
+Nötig sind zusätzlich eine Container-Laufzeit (geprüft mit OrbStack unter macOS), ein OpenRouter-Key mit Kreditlimit, die Suite als Export des Release-Tags und deren Lockfile aus dem Release. Das Profil beruht auf [`config/candidate-example.yaml`](config/candidate-example.yaml).
+
+```sh
+npm run setup:grader-images
+npm run eval -- --profile <profil.yaml> --suite <suite-export> --lock <suite.lock.json> \
+  --key-file <env-datei> --fx-eur-per-usd <kurs> --fx-source "<quelle und datum>"
+```
+
+Sprachmodelle antworten nicht jedes Mal gleich. Ein eigener Lauf kann deshalb andere Ergebnisse liefern.
+
+## Bekannte Meldungen von `npm audit`
+
+Stand 27.12.2026 meldet `npm audit` acht Pakete. Sie gehören zu Pi 1.3.0 und Vitest. Die Versionen bleiben für die laufende Testreihe unverändert, damit alle Modelle unter gleichen Bedingungen laufen.
+
+## Dokumente
+
+- Stand und Abnahme: [`SPEC.md`](SPEC.md). Pfade unter `/mnt/project-files/` und genannte Pläne sind interne Arbeitsdokumente und nicht Teil des Repos.
 - Entwicklung: [`CONTRIBUTING.md`](CONTRIBUTING.md)
-- Beispielprofil: [`config/candidate-example.yaml`](config/candidate-example.yaml)
 
-**Stand:** Etappe D (erster veröffentlichter Screen). Alle sieben Aufgaben laufen mit echten Modellen über OpenRouter; Abnahmestand je Test in [`SPEC.md`](SPEC.md).
+## Lizenz
+
+Der Code steht unter der [MIT-Lizenz](LICENSE), auch in den früheren Versionen ohne Lizenzdatei. Die Schrift IBM Plex Sans steht unter der SIL Open Font License 1.1 (`assets/fonts/LICENSE.txt`).
 
 ## Kompatibilität (Konzept 12.4)
 

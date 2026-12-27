@@ -308,6 +308,8 @@ afterEach(async () => {
 async function options(over: Partial<ScreenOptions> = {}): Promise<ScreenOptions> {
   const profile = parseProfile(await readFile(new URL("../config/candidate-example.yaml", import.meta.url), "utf8"));
   const suite = await loadSuite({ dir: SUITE_DIR, devMode: true });
+  // Das Beispielprofil nennt das Paar der echten Suite; hier gilt das Paar der Fixture
+  profile.profile.evaluation.judge_pair = suite.manifest.judges!.pair_id;
   return {
     profile,
     suite,
