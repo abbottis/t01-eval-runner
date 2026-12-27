@@ -2,7 +2,7 @@
 
 Ausführungssoftware für den T01 Praxis-Eval auf [t01.li](https://t01.li): Sprachmodelle bearbeiten sieben Arbeitsaufgaben, der Runner misst Kosten, Laufzeit und Ergebnis und erzeugt den Bericht.
 
-Die Aufgaben, Quellen, Rubriken und Referenzen liegen getrennt in [`t01-praxis-eval`](https://github.com/abbottis/t01-praxis-eval). Der Runner lädt sie nur über Manifest und Lockfile mit Prüfsumme.
+Die Aufgaben, Quellen, Rubriken und Referenzen liegen getrennt in [`t01-praxis-eval`](https://github.com/abbottis/t01-praxis-eval). Der Runner lädt sie nur über Manifest und Lockfile mit Prüfsumme. Die Suite wird mit dem ersten Bericht öffentlich.
 
 ## Aufbau
 
