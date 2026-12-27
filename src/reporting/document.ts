@@ -1,3 +1,4 @@
+import { ABORTED_HEAD, ABORTED_NOTE, abortedRow, abortedStatusText, type AbortedWork, LIMITS_UNKNOWN_SENTENCE } from "./aborted-grades.ts";
 import type { ChartDef } from "./charts.ts";
 import { deNumber, dePoints } from "./charts.ts";
 import { AREAS, type AreaSummary, type ResultDataset, type ResultRow, STATUS_LABELS } from "./dataset.ts";
@@ -34,6 +35,8 @@ export interface DocumentInput {
   charts: Array<{ def: ChartDef; svg: string }>;
   /** Verify-Übersicht je Aufgabe (v0.3.0); fehlt beim Screen */
   verify?: VerifyTaskRow[];
+  /** Nachträglich geprüfter Arbeitsstand abgebrochener Trials (v0.3.4); fehlt ohne `aborted-grades.json` */
+  aborted?: AbortedWork;
 }
 
 const isVerify = (d: DocumentInput) => d.report.manifest.preset === "verify";
@@ -73,10 +76,14 @@ function tableHead(d: DocumentInput): string[] {
   return TABLE_HEAD.map((h, i) => (i === 4 && j[0] ? `Judge A (${j[0].judge_id})` : i === 5 && j[1] ? `Judge B (${j[1].judge_id})` : h));
 }
 
-export function tableRow(r: ResultRow): string[] {
+const rowLabel = (r: ResultRow) => `${r.task_id} · ${r.title}${r.attempt > 1 ? ` (Versuch ${r.attempt})` : ""}`;
+
+export function tableRow(r: ResultRow, aborted?: AbortedWork): string[] {
+  const work = r.trial_id ? aborted?.trials.get(r.trial_id) : undefined;
+  const workText = work ? abortedStatusText(work) : null;
   return [
-    `${r.task_id} · ${r.title}${r.attempt > 1 ? ` (Versuch ${r.attempt})` : ""}`,
-    r.status_label + (r.human_decided ? ` (menschliche Prüfung; automatisch: ${STATUS_LABELS[r.status_automatic]}${r.reason ? `, ${r.reason}` : ""})` : r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : "") + (r.output_over_limit > 0 ? `; ${outputOverLimitNote(r.output_over_limit)}` : ""),
+    rowLabel(r),
+    r.status_label + (r.human_decided ? ` (menschliche Prüfung; automatisch: ${STATUS_LABELS[r.status_automatic]}${r.reason ? `, ${r.reason}` : ""})` : r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : "") + (r.output_over_limit > 0 ? `; ${outputOverLimitNote(r.output_over_limit)}` : "") + (workText ? `; ${workText}` : ""),
     r.review_status ? (REVIEW_LABELS[r.review_status] ?? r.review_status) + (r.human_score !== null ? `: ${dePoints(r.human_score)}, ${r.human_pass ? "bestanden" : "nicht bestanden"}${r.human_decided ? "" : ` (zählt nicht: ${r.status_label})`}` : "") : "–",
     scoreCell(r),
     judgeCell(r, 0),
@@ -190,6 +197,7 @@ function methodItems(d: DocumentInput): MethodItem[] {
     { label: "Bewertung", value: `technische Kriterien deterministisch; semantische Kriterien: ${judges}. Der Mittelwert ist ein Rubrikwert, keine statistisch bestätigte Wahrheit.` },
     { label: "Trials", value: `geplant ${d.coverage.planned}, gestartet ${d.coverage.started}, abgeschlossen bewertet ${d.coverage.completed}, bestanden ${d.coverage.passed}, offene Bestehensurteile ${open}` },
     { label: "Abbruch", value: d.stopReason ?? "kein globaler Abbruch" },
+    ...(d.aborted ? [{ label: "Trialgrenzen und Abbrüche", value: abortedMethodText(d.aborted) }] : []),
     { label: "Preise", value: `${m.price.input} / ${m.price.output} USD ${m.price.unit === "per_token" ? "pro Token" : "pro Million Token"} (Quelle: ${m.price.source}, ${m.price.retrieved_at}); Kurs 1 USD = ${rate(m.fx.eur_per_usd)} EUR (${m.fx.source}); Fehlläufe zählen zu den Kosten${openCost ? "; Abrechnung teilweise offen, Kosten vorläufig" : ""}` },
     { label: "Anbieterangaben", value: "Verarbeitungsregion, Datenaufbewahrung und Trainingsnutzung der Route sind nicht im Laufdatensatz erfasst und werden redaktionell mit Abrufdatum ergänzt." },
   ];
@@ -255,6 +263,16 @@ const BUDGET_HEAD = ["Teilbudget", "Grenze", "abgerechnet", "offen/reserviert", 
 function budgetSentence(r: ReportData): string {
   const b = r.budget;
   return `Abgerechnet ${eur(b.total.settled_eur)}, offen ${eur(b.total.open_eur)} (Kurs 1 USD = ${rate(b.eur_per_usd)} EUR). Stoppgrund: ${b.stop_reason ?? "keiner"}.`;
+}
+
+/** Alle Abbrüche des Berichts in Tabellenreihenfolge, auch solche ohne nachträgliche Prüfung */
+function abortedRows(d: DocumentInput): string[][] {
+  return d.dataset.rows.filter((r) => r.aborted && r.trial_id !== null).map((r) => abortedRow(rowLabel(r), r.reason, d.aborted!.trials.get(r.trial_id!)));
+}
+
+function abortedMethodText(a: AbortedWork): string {
+  const runs = a.sources.map((s) => `${s.run_id} am ${s.created_at} mit Runner ${s.runner.version} (${s.runner.commit})`);
+  return `${LIMITS_UNKNOWN_SENTENCE} Arbeitsstand abgebrochener Versuche nachträglich technisch geprüft, ohne Modellaufruf: ${runs.join("; ")}`;
 }
 
 function reviewRows(list: ReviewList): string[][] {
@@ -344,8 +362,14 @@ export function renderHtml(d: DocumentInput, fonts: LoadedFont[]): string {
     for (const c of d.charts.filter((x) => x.def.area === id)) {
       out.push(`<figure>${c.svg.trim()}<figcaption>${esc(c.def.description)} Werte in der Tabelle „${esc(a.label)}“.</figcaption></figure>`);
     }
-    out.push(htmlTable(tableHead(d), d.dataset.rows.filter((r) => r.area === id).map(tableRow), a.label));
+    out.push(htmlTable(tableHead(d), d.dataset.rows.filter((r) => r.area === id).map((r) => tableRow(r, d.aborted)), a.label));
     out.push("</section>");
+  }
+
+  const stopped = d.aborted ? abortedRows(d) : [];
+  if (stopped.length) {
+    out.push('<section aria-labelledby="abbruch"><h2 id="abbruch">Arbeitsstand bei Abbruch</h2>');
+    out.push(`<p>${esc(ABORTED_NOTE)}</p>`, htmlTable(ABORTED_HEAD, stopped), "</section>");
   }
 
   const rr = reviewRows(d.review);
@@ -386,8 +410,11 @@ export function renderFullMarkdown(d: DocumentInput): string {
     if (!a.planned) continue;
     out.push(`## ${a.label} (${a.task_ids.join(", ")})`, "", areaSentence(a), "");
     for (const c of d.charts.filter((x) => x.def.area === id)) out.push(`![${c.def.title}](charts/${c.def.name}.png)`, "");
-    out.push(...mdTable(tableHead(d), d.dataset.rows.filter((r) => r.area === id).map(tableRow)), "");
+    out.push(...mdTable(tableHead(d), d.dataset.rows.filter((r) => r.area === id).map((r) => tableRow(r, d.aborted))), "");
   }
+
+  const stopped = d.aborted ? abortedRows(d) : [];
+  if (stopped.length) out.push("## Arbeitsstand bei Abbruch", "", ABORTED_NOTE, "", ...mdTable(ABORTED_HEAD, stopped), "");
 
   out.push("## Offene Prüffälle", "");
   const rr = reviewRows(d.review);
