@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { FxRate } from "../../contracts/index.ts";
 import { loadCalibrationConfig } from "../calibration/config.ts";
 import { type CalibrationMode, runCalibration } from "../calibration/run.ts";
+import { GuardedGraderRunner } from "../grading/artifact-guard.ts";
 import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { GraderImageMissing, graderImageKinds, resolveGraderImages } from "../sandbox/grader-images.ts";
 import { resolveJudgeRoutes } from "../provider/judge-routes.ts";
@@ -92,7 +93,7 @@ async function main(): Promise<number> {
     apiKey,
     upstreamBaseUrl: baseUrl,
     judgePrices: routes.prices,
-    graderRunner: new DockerGraderRunner({ images: graderImages }),
+    graderRunner: new GuardedGraderRunner(new DockerGraderRunner({ images: graderImages }), { warn: (s) => console.error(s) }),
     outRoot: resolve(values.out),
     runner: { ...runnerState(), grader_images: Object.values(graderImages) },
     suiteCommit: suite.provenance.mode === "dev_unreleased" ? gitCommit(suiteDir) : null,

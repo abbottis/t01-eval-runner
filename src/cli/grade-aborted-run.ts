@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { GradeFile, GraderImageKind, TaskEntry } from "../../contracts/index.ts";
 import type { ScreenResult, TrialRecord } from "../controller/screen.ts";
 import { technicalPart } from "../grading/aggregate.ts";
+import { GuardedGraderRunner } from "../grading/artifact-guard.ts";
 import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { type GraderRunner, SuiteGrader } from "../grading/suite-grader.ts";
 import { ABORTED_GRADES_FILE, type AbortedGrades, abortedLimit, type AbortedTrial, type AbortedWorkResult } from "../reporting/aborted-grades.ts";
@@ -147,7 +148,8 @@ export async function runGradeAborted(argv: string[], deps: GradeAbortedDeps = {
     err(`nicht gestartet: ${problems.join("; ")}`);
     return 3;
   }
-  const grader = new SuiteGrader({ runner: deps.graderRunner?.(images) ?? new DockerGraderRunner({ images }), scoring: suite.manifest.scoring! });
+  // Hülle (v0.3.5): wie im Lauf, wirkt hier auf die Kopie des Arbeitsordners
+  const grader = new SuiteGrader({ runner: new GuardedGraderRunner(deps.graderRunner?.(images) ?? new DockerGraderRunner({ images }), { warn: err }), scoring: suite.manifest.scoring! });
 
   const trials: AbortedTrial[] = [];
   // Im Laufordner, damit Docker den Pfad sicher einbinden kann

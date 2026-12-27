@@ -61,6 +61,7 @@ Der Code steht unter der [MIT-Lizenz](LICENSE), auch in den früheren Versionen 
 
 | Runner | Suite | Lockfile (package_sha256) | Geprüft |
 |---|---|---|---|
+| v0.3.5 | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | wie v0.3.4 (Trialpfad byte-gleich); neu: Vor jedem Graderaufruf werden Symlinks, die nicht im Arbeitsordner enden, und Sonderdateien aus dem Arbeitsordner entfernt und in `artifact-guard.json` protokolliert (`src/grading/artifact-guard.ts`). Für Arbeitsordner ohne solche Einträge ändert sich nichts; die acht Etappe-D-Läufe enthalten keine |
 | v0.3.4 | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | wie v0.3.3 (Trialpfad byte-gleich); neu: `npm run grade-aborted` prüft den Arbeitsstand abgebrochener Trials nachträglich technisch (ohne Judges, ohne Kosten), der Bericht weist ihn getrennt aus; Status und Quoten unverändert |
 | v0.3.3 | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | wie v0.3.2 (Trialpfad byte-gleich); nur Berichte: Verify-Diagramme mit einem Punkt je Versuch, Median und Spanne; Erfolgsquote zählt abgebrochene Trials mit |
 | v0.3.2 | `t01-praxis-eval` v0.1.0 (a2fe3a7) | b02c6bf9… | wie v0.3.1 (Trialpfad byte-gleich); nur Berichte: menschliche Prüfungen gelten für alle Zählungen, Screen-Berichte enthalten nach einem Verify nur den eigenen Lauf; Berichte früherer Läufe mit `npm run report` neu erzeugbar |
