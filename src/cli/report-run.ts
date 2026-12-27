@@ -66,6 +66,7 @@ export async function runReport(argv: string[], deps: ReportDeps = {}): Promise<
   try {
     report = buildReport(ledger, result.experiment_id, previous.manifest, statuses, {
       review,
+      reasons: Object.fromEntries(result.trials.filter((t) => t.trial_id).map((t) => [t.trial_id!, t.reason])),
       // Screen: nur der eigene Lauf, auch wenn ein Verify dasselbe Kostenbuch nutzt; Verify: ganzes Experiment
       ...(result.verify ? {} : { run: { run_id: result.run_id, stop_reason: result.stop_reason } }),
     });
