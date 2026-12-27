@@ -20,7 +20,7 @@ import { runnerState } from "./runner-state.ts";
  * Prüft den Arbeitsstand abgebrochener Trials nachträglich mit den deterministischen Gradern der Suite (v0.3.4,
  * Konzept 6.3). Keine Judges, kein Modellaufruf, keine Kosten; die Grader laufen im gepinnten Container ohne Netz.
  *
- * - Suite und Grader-Images müssen genau die des Laufs sein, sonst startet nichts.
+ * - Suite und Grader-Images müssen genau die des Laufs sein und der Runner ein eindeutiger Commit, sonst startet nichts.
  * - Bearbeitet werden nur eigene Trials des Laufs mit `limit_stopped` ohne Bewertung (Verify: ohne die Screen-Trials).
  * - Gearbeitet wird auf einer Kopie des Arbeitsordners; die Kopie wird danach entfernt, die Rohdaten bleiben unberührt.
  * - Ausgabe ist `aborted-grades.json`. Eine vorhandene Datei wird nie überschrieben; `results.json` ändert sich nicht.
@@ -55,7 +55,10 @@ function imageProblems(run: ResolvedGraderImage[] | undefined, now: Images): str
   });
 }
 
-/** Neue und geänderte Dateien gegenüber den Eingaben der Aufgabe; installierte Pakete zählen nicht */
+/** Automatisch entstandene Ordner: installierte Pakete, Git-Daten, Python-Cache */
+const GENERATED_DIRS = new Set(["node_modules", ".git", "__pycache__"]);
+
+/** Neue und geänderte Dateien gegenüber den Eingaben der Aufgabe */
 async function modelFiles(workDir: string, task: TaskEntry): Promise<AbortedTrial["files"]> {
   const inputs = new Map(task.inputs.map((i) => [i.path, i.sha256]));
   const out: AbortedTrial["files"] = [];
@@ -63,7 +66,7 @@ async function modelFiles(workDir: string, task: TaskEntry): Promise<AbortedTria
     for (const e of await readdir(dir, { withFileTypes: true })) {
       const full = join(dir, e.name);
       if (e.isDirectory()) {
-        if (e.name !== "node_modules" && e.name !== ".git") await walk(full);
+        if (!GENERATED_DIRS.has(e.name)) await walk(full);
       } else if (e.isFile()) {
         const path = relative(workDir, full).split(sep).join("/");
         const sha256 = await sha256File(full);
@@ -101,6 +104,12 @@ export async function runGradeAborted(argv: string[], deps: GradeAbortedDeps = {
   const target = join(dir, ABORTED_GRADES_FILE);
   if (await exists(target)) {
     err(`${target} existiert bereits und wird nicht überschrieben`);
+    return 3;
+  }
+  // Die Datei ist ein bleibender Nachweis: Der Runnerstand muss ein eindeutiger Commit sein
+  const runner = deps.runner ?? runnerState();
+  if (!/^[0-9a-f]{40}$/.test(runner.commit)) {
+    err(`nicht gestartet: Runnerstand nicht eindeutig (${runner.commit}); aus einem unveränderten Git-Checkout starten`);
     return 3;
   }
   const resultsRaw = await readFile(join(dir, "results.json"));
@@ -184,7 +193,7 @@ export async function runGradeAborted(argv: string[], deps: GradeAbortedDeps = {
     experiment_id: result.experiment_id,
     results_sha256: createHash("sha256").update(resultsRaw).digest("hex"),
     created_at: new Date((deps.now ?? Date.now)()).toISOString(),
-    runner: deps.runner ?? runnerState(),
+    runner,
     suite: { suite_id: suite.manifest.suite_id, suite_version: suite.manifest.suite_version, package_sha256: suite.packageSha256, release: prov.release, commit: prov.commit },
     grader_images: Object.values(images).map((i) => ({ kind: i.kind, ref: i.ref, image_id: i.image_id })),
     trials,

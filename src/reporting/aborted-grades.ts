@@ -45,7 +45,7 @@ export const AbortedTrial = z.object({
   limit: AbortedLimit.nullable(),
   /** Fehlertext bei `grader_error`, sonst null */
   error: z.string().nullable(),
-  /** Vom Modell angelegte oder geänderte Dateien; unveränderte Eingaben stehen nicht in der Liste */
+  /** Vom Modell angelegte oder geänderte Dateien, ohne unveränderte Eingaben, installierte Pakete und Python-Cache */
   files: z.array(z.object({ path: z.string(), sha256: Sha256, bytes: z.number(), state: z.enum(["new", "changed"]) })),
   /** Prüfsumme des gesamten Arbeitsordners, Verfahren wie bei der Suite (`packageSha256`) */
   work_sha256: Sha256,
@@ -129,7 +129,13 @@ const points = (n: number) => (n === 1 ? "1 Punkt" : `${n} Punkte`);
 export function abortedStatusText(t: AbortedTrial): string | null {
   if (!t.result) return null;
   const r = t.result;
-  return `Arbeitsstand ${r.technical_points} von ${r.technical_max} technisch${r.judge_open_points ? `, ${points(r.judge_open_points)} Judge offen` : ""}`;
+  return [
+    `Arbeitsstand ${r.technical_points} von ${r.technical_max} technisch`,
+    ...(r.judge_open_points ? [`${points(r.judge_open_points)} Judge offen`] : []),
+    // Volle Punkte trotz kritischem Fehler dürfen nicht ohne den Fehler dastehen
+    ...(r.critical_flags.length ? [`kritischer Fehler: ${r.critical_flags.map((f) => f.id).join(", ")}`] : []),
+    ...(t.limit === "experiment_stop" ? ["nicht aussagekräftig für das Modell"] : []),
+  ].join(", ");
 }
 
 const LIMIT_TEXT: Record<AbortedLimit, string> = {
@@ -137,6 +143,13 @@ const LIMIT_TEXT: Record<AbortedLimit, string> = {
   n8n_execution: "nicht prüfbar: Die Bewertung braucht eine n8n-Ausführung, die nach dem Abbruch nicht stattfand",
   experiment_stop: "nicht aussagekräftig für das Modell: Budgetgrenze oder Stopp des Experiments beendete den Versuch",
 };
+
+/** Hinweistext; ein nicht prüfbarer Trial an der Budgetgrenze nennt beide Gründe */
+function limitText(limit: AbortedLimit | null, reason: string | null): string {
+  if (!limit) return "–";
+  const stopped = limit === "n8n_execution" && EXPERIMENT_STOP.test(reason ?? "");
+  return LIMIT_TEXT[limit] + (stopped ? `; ${LIMIT_TEXT.experiment_stop}` : "");
+}
 
 export const ABORTED_HEAD = ["Aufgabe", "Abbruchgrund", "Dateien des Modells", "Technische Punkte", "Judge offen", "Kritische Fehler", "Hinweis"];
 
@@ -153,7 +166,7 @@ export function abortedRow(label: string, reason: string | null, work: AbortedTr
     r ? `${r.technical_points} von ${r.technical_max}${lost.length ? ` (${lost.join(", ")})` : ""}` : "–",
     r ? points(r.judge_open_points) : "–",
     r ? r.critical_flags.map((f) => f.id).join(", ") || "keine" : "–",
-    work.outcome === "grader_error" ? `Grader-Fehler: ${work.error}` : work.limit ? LIMIT_TEXT[work.limit] : "–",
+    work.outcome === "grader_error" ? `Grader-Fehler: ${work.error}` : limitText(work.limit, work.reason),
   ];
 }
 

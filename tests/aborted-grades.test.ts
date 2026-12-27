@@ -9,7 +9,7 @@ import { OUTPUT_OVERRUN_REASON } from "../src/accounting/ledger.ts";
 import { type GradeAbortedDeps, runGradeAborted } from "../src/cli/grade-aborted-run.ts";
 import { runReport } from "../src/cli/report-run.ts";
 import type { ScreenResult } from "../src/controller/screen.ts";
-import { abortedLimit, type AbortedGrades } from "../src/reporting/aborted-grades.ts";
+import { abortedLimit, abortedRow, type AbortedGrades } from "../src/reporting/aborted-grades.ts";
 import type { ReportData } from "../src/reporting/report.ts";
 import type { ResolvedGraderImage } from "../src/sandbox/grader-images.ts";
 import { packageSha256, sha256File } from "../src/suite/package-hash.ts";
@@ -136,6 +136,7 @@ describe("grade-aborted", () => {
   it("prüft nur unbewertete Abbrüche, ohne Netz, und lässt Rohdaten unberührt", async () => {
     vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Netzaufruf"); }));
     await put(join(work("A3"), ".DS_Store"), "finder");
+    await put(join(work("A3"), "__pycache__/auswertung.cpython-313.pyc"), "cache");
     await symlink("ergebnis.txt", join(work("A3"), "verweis.txt"));
     const before = [await readFile(join(run.dir, "results.json"), "utf8"), await packageSha256(join(run.dir, "trials"))];
     const kinds: GraderImageKind[][] = [];
@@ -184,6 +185,10 @@ describe("grade-aborted", () => {
     expect(messages.at(-1)).toMatch(/^nicht gestartet: Grader-Image node: Lauf sha256:1/);
     expect(await gradeAborted({ resolveImages: async () => ({ node: { ...image("node"), image_id: null } }) })).toBe(3);
     expect(messages.at(-1)).toContain("läuft Docker?");
+    for (const commit of ["unbekannt", `${COMMIT}+dirty`]) {
+      expect(await gradeAborted({ runner: { version: "0.3.4", commit } })).toBe(3);
+      expect(messages.at(-1)).toContain("Runnerstand nicht eindeutig");
+    }
     expect(await gradeAborted({}, ["--run", run.dir, "--suite", suiteDir])).toBe(64);
     expect(await readdir(run.dir)).not.toContain("aborted-grades.json");
     expect(grader.calls).toEqual([]);
@@ -215,6 +220,10 @@ describe("grade-aborted", () => {
     expect(abortedLimit("Experiment gestoppt: Inputschätzung unterschritten", false)).toBe("experiment_stop");
     expect(abortedLimit(`${OUTPUT_OVERRUN_REASON}: Output 2 von 1 Token im Trial`, true)).toBe("output_overrun");
     expect(abortedLimit("budget_role", true)).toBe("n8n_execution");
+    // A7 an der Budgetgrenze: beide Gründe im Hinweis
+    const a7 = (reason: string) => abortedRow("A7", reason, { trial_id: "t", task_id: "A7", reason, outcome: "not_graded", limit: "n8n_execution", error: null, files: [], work_sha256: "0".repeat(64), result: null }).at(-1);
+    expect(a7("budget_role")).toMatch(/^nicht prüfbar: .*; nicht aussagekräftig für das Modell: /);
+    expect(a7("input_limit")).not.toContain("aussagekräftig");
   });
 });
 
@@ -239,7 +248,8 @@ describe("Bericht mit Arbeitsstand", () => {
 
     const md = await readFile(join(run.dir, "report.md"), "utf8");
     const html = await readFile(join(run.dir, "report.html"), "utf8");
-    expect(md).toContain("abgebrochen (Bearbeitungszeit abgelaufen); Arbeitsstand 7 von 10 technisch, 10 Punkte Judge offen |");
+    expect(md).toContain("abgebrochen (Bearbeitungszeit abgelaufen); Arbeitsstand 7 von 10 technisch, 10 Punkte Judge offen, kritischer Fehler: wrong_total |");
+    expect(md).toContain("abgebrochen (budget_role); Arbeitsstand 0 von 10 technisch, 10 Punkte Judge offen, nicht aussagekräftig für das Modell |");
     // Rahmenbruch ohne Punkte, auch nicht in der Trialtabelle
     expect(md).toContain("| abgebrochen (output_limit (Route überschritt max_tokens): Output 21731 von 20000 Token im Trial) |");
     const section = md.slice(md.indexOf("## Arbeitsstand bei Abbruch"), md.indexOf("## Offene Prüffälle"));
@@ -254,7 +264,7 @@ describe("Bericht mit Arbeitsstand", () => {
     expect(html).toContain('<h2 id="abbruch">Arbeitsstand bei Abbruch</h2>');
     expect(html).toContain("7 von 10 (C4 1, C5 0)");
     // Alles außerhalb der neuen Teile bleibt gleich
-    const stripped = md.replace(section, "").replace(/^- \*\*Trialgrenzen und Abbrüche:.*\n/m, "").replace(/; Arbeitsstand \d+ von \d+ technisch, 10 Punkte Judge offen/g, "");
+    const stripped = md.replace(section, "").replace(/^- \*\*Trialgrenzen und Abbrüche:.*\n/m, "").replace(/; Arbeitsstand \d+ von \d+ technisch, 10 Punkte Judge offen[^|]*(?= \|)/g, "");
     expect(stripped).toBe(mdBefore);
 
     const csv = (await readFile(join(run.dir, "aborted-work.csv"), "utf8")).trim().split("\n");
