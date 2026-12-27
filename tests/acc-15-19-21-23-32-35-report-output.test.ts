@@ -10,11 +10,13 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runReport } from "../src/cli/report-run.ts";
-import { buildCharts, renderPng, renderSvg } from "../src/reporting/charts.ts";
+import { ATTEMPT_CELL_WIDTH, buildCharts, renderPng, renderSvg } from "../src/reporting/charts.ts";
 import { checkEmbeddedFont, checkOffline } from "../src/reporting/checks.ts";
 import { type Publication, writeRunReport } from "../src/reporting/bundle.ts";
-import { buildDataset } from "../src/reporting/dataset.ts";
+import { buildDataset, type ResultRow, STATUS_LABELS } from "../src/reporting/dataset.ts";
+import { parseGlyphWidths, textWidth } from "../src/reporting/font-metrics.ts";
 import { loadFonts } from "../src/reporting/fonts.ts";
+import { successRateText } from "../src/reporting/report.ts";
 import { buildReviewList, effectiveStatus } from "../src/reporting/review.ts";
 import { buildVerifySummary } from "../src/reporting/verify-summary.ts";
 import { buildFixtureRun, FIXTURE_TRIALS, type FixtureRun } from "./fakes/report-fixture.ts";
@@ -143,7 +145,7 @@ describe("Abnahmetest 23: Diagramme und Tabellen = Ergebnisdatensatz", () => {
       const dauer = JSON.parse(await read(`chart-specs/dauer-${area}.json`)).data.values;
       const kosten = JSON.parse(await read(`chart-specs/kosten-${area}.json`)).data.values;
       const ergebnis = JSON.parse(await read(`chart-specs/ergebnis-${area}.json`)).data.values;
-      expect(dauer.map((v: { value: number | null }) => v.value)).toEqual(own.map((r) => (r.elapsed_seconds === "" ? null : Number((Number(r.elapsed_seconds) / 60).toFixed(2)))));
+      expect(dauer.map((v: { value: number | null }) => v.value)).toEqual(own.map((r) => (r.elapsed_seconds === "" ? null : Number((Number(r.elapsed_seconds) / 60).toFixed(4)))));
       expect(kosten.map((v: { value: number | null }) => v.value)).toEqual(own.map((r) => (r.cost_eur === "" ? null : Number(r.cost_eur))));
       expect(ergebnis.map((v: { status: string }) => v.status)).toEqual(own.map((r) => r.status));
       // Zeilenreihenfolge fest wie im Datensatz, auch wenn Werte fehlen
@@ -346,7 +348,7 @@ describe("Menschliche Prüfung in den Zählungen (v0.3.2, Konzept 6.2)", () => {
     const r = await rerender("A2", { criteria: [["C9", 2]], flags: [["invented_figure", false]] });
     expect(r.row).toMatchObject({ status: "passed", status_automatic: "pending_review", review_status: "checked", score: "16", human_score: "18", human_pass: "true", judge_a: "18", judge_b: "14" });
     expect(r.report.status_counts).toMatchObject({ passed: 3, failed: 1, pending_review: 0, limit_stopped: 1 });
-    expect(r.report.outcome).toMatchObject({ passed: 3, failed: 1, pending_review: 0, success_rate: 0.75, final: true });
+    expect(r.report.outcome).toMatchObject({ passed: 3, failed: 1, aborted: 1, pending_review: 0, attempted: 5, success_rate: 0.6, final: true });
     expect(r.report.trials.find((t) => t.trial_id === r.trial)).toMatchObject({ status: "passed", status_automatic: "pending_review" });
     expect(r.report.trials.find((t) => t.task_id === "A1")).not.toHaveProperty("status_automatic");
     expect(r.pub.review_status).toEqual({ open_cases: 0, must_review: [], human_checked: 1 });
@@ -368,7 +370,7 @@ describe("Menschliche Prüfung in den Zählungen (v0.3.2, Konzept 6.2)", () => {
   it("löst einen offenen Fall als nicht bestanden auf, wenn das Flag bestätigt ist", async () => {
     const r = await rerender("A2", { criteria: [["C9", 2]], flags: [["invented_figure", true]] });
     expect(r.row).toMatchObject({ status: "failed", status_automatic: "pending_review", human_score: "18", human_pass: "false" });
-    expect(r.report.outcome).toMatchObject({ passed: 2, failed: 2, pending_review: 0, success_rate: 0.5, final: true });
+    expect(r.report.outcome).toMatchObject({ passed: 2, failed: 2, pending_review: 0, success_rate: 0.4, final: true });
     expect(r.md).toContain("bestanden 2, offene Bestehensurteile 0");
   });
 
@@ -408,6 +410,98 @@ describe("Menschliche Prüfung in den Zählungen (v0.3.2, Konzept 6.2)", () => {
     const list = buildReviewList(run.result.trials, { current: null, humanReviews: new Map([[id, review(id, { criteria: [["C9", 2]], flags: [["invented_figure", true]] }) as never]]) });
     const row = buildVerifySummary(buildDataset(run.result.trials, run.report, list, new Map())).find((r) => r.task_id === "A2")!;
     expect(row).toMatchObject({ passed: 0, failed: 1, pending_review: 0, human_checked: 1, statuses: ["nicht bestanden (geprüft)"] });
+  });
+});
+
+describe("Diagramme mit mehreren Versuchen (v0.3.3, Konzept 11.3)", () => {
+  type Value = { kind: string; task: string; attempt: string; value: number | null; label: string; shape?: string };
+  const values = (spec: unknown) => (spec as { data: { values: Value[] } }).data.values;
+
+  /** Drei Versuche je Aufgabe aus dem simulierten Screen; Zeit und Kosten je Versuch verschieden */
+  async function threeAttempts(change: (r: ResultRow) => ResultRow = (r) => r) {
+    run = await buildFixtureRun();
+    const base = buildDataset(run.result.trials, run.report, run.review, new Map()).rows;
+    const rows = [1, 2, 3].flatMap((attempt) =>
+      base.map((r) => change({ ...r, attempt, trial_id: r.trial_id && `${r.trial_id}-${attempt}`, elapsed_seconds: r.elapsed_seconds && r.elapsed_seconds * attempt, cost_eur: r.cost_eur && r.cost_eur * attempt })),
+    );
+    const charts = buildCharts({ rows, areas: [] }, { eurPerUsd: 0.9 });
+    return { rows, charts, summary: buildVerifySummary({ rows, areas: [] }), chart: (n: string) => charts.find((c) => c.name === n)! };
+  }
+
+  it("zeigt je Versuch einen eigenen Punkt und summiert nie; Median wie in der Verify-Tabelle", async () => {
+    const { rows, summary, chart } = await threeAttempts();
+    const spec = chart("kosten-technical").spec;
+    const v = values(spec);
+    const a7 = rows.filter((r) => r.task_id === "A7").map((r) => r.cost_eur);
+    expect(v.filter((x) => x.kind === "versuch" && x.task.startsWith("A7")).map((x) => [x.attempt, x.value])).toEqual(a7.map((c, i) => [`Versuch ${i + 1}`, c]));
+    // Balken würden bei gleicher Zeile gestapelt
+    expect(JSON.stringify(spec)).not.toContain('"bar"');
+    const median = v.find((x) => x.kind === "median" && x.task.startsWith("A7"))!;
+    const s = summary.find((x) => x.task_id === "A7")!;
+    expect(median.value).toBe(s.cost_eur!.median);
+    expect(median.value).toBe(a7[1]);
+    expect(median.label).toMatch(/^Median 0,\d{4} € \(0,\d{4} € bis 0,\d{4} €\); je Erfolg 0,\d{4} €$/);
+    expect(values(chart("dauer-technical").spec).find((x) => x.kind === "median" && x.task.startsWith("A7"))!.label).toBe("Median 42,2 min (21,1 min bis 63,3 min)");
+    expect(values(chart("dauer-knowledge_work").spec).filter((x) => x.task.startsWith("A3") && x.kind === "versuch").every((x) => x.shape === "triangle-up" && x.label.includes("abgebrochen"))).toBe(true);
+  });
+
+  it("zeigt ohne vollständige Abrechnung keinen Median, ohne Erfolg keinen Betrag je Erfolg", async () => {
+    const { chart } = await threeAttempts((r) => (r.task_id === "A7" && r.attempt === 2 ? { ...r, cost_eur: null, open_requests: 1 } : r));
+    const v = values(chart("kosten-technical").spec);
+    expect(v.find((x) => x.kind === "median" && x.task.startsWith("A7"))).toMatchObject({ value: null, label: "Median offen: 2 von 3 Versuchen abgerechnet; Kosten je Erfolg offen" });
+    expect(v.find((x) => x.task.startsWith("A7") && x.attempt === "Versuch 2")).toMatchObject({ value: null, label: "2: Kosten unbekannt (Abrechnung offen)" });
+    expect(v.find((x) => x.kind === "median" && x.task.startsWith("A5"))!.label).toMatch(/; kein Erfolg$/);
+  });
+
+  it("jede Beschriftung der Ergebnisübersicht passt in ihre Zelle", async () => {
+    const fonts = await loadFonts();
+    const width = (weight: number, text: string, size: number) => textWidth(parseGlyphWidths(fonts.find((f) => f.weight === weight)!.data), text, size);
+    for (const label of Object.values(STATUS_LABELS)) expect(width(600, label, 13), label).toBeLessThan(ATTEMPT_CELL_WIDTH - 4);
+    for (const detail of ["Budgetgrenze", "Punkte offen", "17,5/20*"]) expect(width(400, detail, 12), detail).toBeLessThan(ATTEMPT_CELL_WIDTH - 4);
+    const { chart } = await threeAttempts((r) => (r.task_id === "A5" && r.attempt === 3 ? { ...r, status: "limit_stopped", status_label: "abgebrochen", aborted: true, reason: "budget_role" } : r));
+    const v = values(chart("ergebnis-technical").spec) as unknown as Array<{ task: string; attempt: string; label: string; detail: string }>;
+    expect(v.find((x) => x.task.startsWith("A7"))).toMatchObject({ label: "bestanden", detail: "20/20" });
+    expect(v.find((x) => x.task.startsWith("A5") && x.attempt === "Versuch 3")).toMatchObject({ label: "abgebrochen", detail: "Budgetgrenze" });
+  });
+
+  it("rendert ohne Warnung der Diagrammbibliothek und ohne Netzverweis", async () => {
+    const { charts } = await threeAttempts();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fonts = await loadFonts();
+    try {
+      for (const c of charts) expect(checkOffline(await renderSvg(c, fonts), "svg"), c.name).toEqual({ ok: true, problems: [] });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("Erfolgsquote mit Abbrüchen (v0.3.3, Konzept 6.3)", () => {
+  const data = (c: Partial<Record<keyof typeof STATUS_LABELS, number>>, budget_stops = 0) => {
+    const status_counts = { passed: 0, failed: 0, limit_stopped: 0, infra_error: 0, not_run: 0, pending_review: 0, ...c };
+    const attempted = status_counts.passed + status_counts.failed + status_counts.limit_stopped + status_counts.pending_review;
+    return { status_counts, outcome: { passed: status_counts.passed, failed: status_counts.failed, aborted: status_counts.limit_stopped, pending_review: status_counts.pending_review, budget_stops, attempted, success_rate: null, success_rate_provisional_min: null, cost_per_success_usd: null, final: status_counts.pending_review === 0 } };
+  };
+
+  it("schreibt die Zahlen aus und nennt Abbrüche, Budgetgrenze und nicht mitgezählte Trials", () => {
+    expect(successRateText(data({ passed: 1, limit_stopped: 6 }))).toBe("1 von 7 (14,3 %); 6 der 7 Trials abgebrochen");
+    expect(successRateText(data({ passed: 2, limit_stopped: 19 }, 3))).toBe("2 von 21 (9,5 %); 19 der 21 Trials abgebrochen, darunter 3 an der Budgetgrenze des Experiments (sagt nichts über das Modell)");
+    expect(successRateText(data({ passed: 1, failed: 1, infra_error: 1 }))).toBe("1 von 2 (50,0 %); nicht mitgezählt: 1 Infrastrukturfehler");
+    expect(successRateText(data({ infra_error: 2 }))).toBe("unbekannt, kein Trial mit Ergebnis");
+    expect(successRateText(data({ passed: 2, limit_stopped: 1, pending_review: 1 }))).toBe("vorläufig, mindestens 2 von 4 (50,0 %); 1 der 4 Trials abgebrochen; 1 offen");
+  });
+
+  it("zählt Abbrüche im Nenner und weist Budgetabbrüche aus dem Grund in results.json aus", async () => {
+    run = await buildFixtureRun();
+    const t = run.result.trials.find((x) => x.task_id === "A3")!;
+    t.reason = "budget_role";
+    await writeFile(join(run.dir, "results.json"), JSON.stringify(run.result));
+    expect(run.report.outcome).toMatchObject({ passed: 2, failed: 1, aborted: 1, budget_stops: 0, attempted: 5, success_rate: null, success_rate_provisional_min: 0.4 });
+    expect(await runReport(["--run", run.dir], { renderer: RENDERER, log: () => {}, err: () => {} })).toBe(0);
+    const report = JSON.parse(await readFile(join(run.dir, "report.json"), "utf8")) as FixtureRun["report"];
+    expect(report.outcome).toMatchObject({ aborted: 1, budget_stops: 1, attempted: 5 });
+    expect(await readFile(join(run.dir, "report.md"), "utf8")).toContain("Quote: vorläufig, mindestens 2 von 5 (40,0 %); 1 der 5 Trials abgebrochen, darunter 1 an der Budgetgrenze des Experiments (sagt nichts über das Modell); 1 offen; nicht mitgezählt: 1 Infrastrukturfehler.");
   });
 });
 

@@ -6,16 +6,23 @@ import type { TrialStatus } from "../../contracts/index.ts";
 import { type Area, AREAS, type ResultDataset, type ResultRow, STATUS_LABELS } from "./dataset.ts";
 import { type GlyphWidths, parseGlyphWidths, textWidth } from "./font-metrics.ts";
 import { FONT_FAMILY, FONT_STACK, type LoadedFont } from "./fonts.ts";
+import { buildVerifySummary, isBudgetStop, type Spread, type VerifyTaskRow } from "./verify-summary.ts";
 
 /**
  * Feste Diagramme (Konzept 11.3, 11.4): Vega-Lite-Spezifikationen aus dem Berichtsdatensatz, gerendert in Node.
  * Je Berichtsbereich Ergebnisübersicht, Dauer und Kosten; nur Screen mit einem Profil (kein Profilvergleich).
  * Fehlende Werte erscheinen als Text, nie als Marke bei 0 (Abnahmetest 23). Keine Zeitstempel in den Spezifikationen,
  * damit gleiche Daten gleiche Spezifikationen und SVGs ergeben (Abnahmetest 35).
+ * Mehrere Versuche je Aufgabe (Verify, v0.3.3): ein Punkt je Versuch plus Median und Spanne aus derselben Berechnung
+ * wie die Tabelle „Verify je Aufgabe“; Versuche werden nie summiert.
  */
 
 export const CHART_WIDTH = 560;
 const ROW_STEP = 34;
+/** Bei mehreren Versuchen: Zellbreite der Ergebnisübersicht, Breite der Messdiagramme, Höhe einer Zeile je Versuch */
+export const ATTEMPT_CELL_WIDTH = 132;
+const MULTI_PLOT_WIDTH = 340;
+const ATTEMPT_LINE = 18;
 const VEGA_LITE_SCHEMA = "https://vega.github.io/schema/vega-lite/v6.json";
 
 /** Statusfarben; der Status steht zusätzlich immer als Text bzw. Zeichen im Diagramm (Konzept 11.3) */
@@ -77,7 +84,53 @@ function scoreDescription(r: ResultRow): string {
   return r.score !== null && r.max_points !== null ? ` ${dePoints(r.score)} von ${r.max_points}` : "";
 }
 
+const hasAttempts = (rows: ResultRow[]) => rows.some((r) => r.attempt > 1);
+
+/** Ergebnisübersicht mit mehreren Versuchen: Status und Punkte in zwei Zeilen, damit der Text in die Zelle passt */
+function multiMatrixSpec(rows: ResultRow[], areaLabel: string): ChartDef["spec"] {
+  const attempts = [...new Set(rows.map((r) => r.attempt))].sort((a, b) => a - b).map((a) => `Versuch ${a}`);
+  const values = rows.map((r) => ({
+    task: taskLabel(r),
+    attempt: `Versuch ${r.attempt}`,
+    status: r.status,
+    label: r.status_label,
+    detail: isBudgetStop(r) ? "Budgetgrenze" : scoreText(r),
+    text_color: STATUS_COLORS[r.status].text,
+  }));
+  const text = (field: "label" | "detail", filter: string, dy: number, bold: boolean) => ({
+    transform: [{ filter }],
+    mark: { type: "text", fontSize: bold ? 13 : 12, fontWeight: bold ? 600 : 400, dy },
+    encoding: { text: { field, type: "nominal" }, color: { field: "text_color", type: "nominal", scale: null } },
+  });
+  return {
+    $schema: VEGA_LITE_SCHEMA,
+    title: {
+      text: `Ergebnisübersicht – ${areaLabel}`,
+      subtitle: ["Status je Aufgabe und Versuch; Punkte als Endwert (technisch plus 1:1-Mittelwert der Judges)", ...(rows.some((r) => r.human_decided) ? ["* menschlich geprüft"] : [])],
+    },
+    width: ATTEMPT_CELL_WIDTH * attempts.length,
+    height: { step: 48 },
+    padding: 16,
+    data: { values },
+    encoding: {
+      y: { field: "task", type: "nominal", sort: null, title: null, scale: { domain: [...new Set(values.map((v) => v.task))] }, axis: { labelLimit: 250, ticks: false, domain: false, labelPadding: 8 } },
+      x: { field: "attempt", type: "nominal", sort: null, title: null, scale: { domain: attempts }, axis: { orient: "top", ticks: false, domain: false, labelAngle: 0 } },
+    },
+    layer: [
+      {
+        mark: { type: "rect", stroke: "#ffffff", strokeWidth: 3 },
+        encoding: { color: { field: "status", type: "nominal", scale: { domain: STATUS_ORDER, range: STATUS_ORDER.map((s) => STATUS_COLORS[s].fill) }, legend: null } },
+      },
+      text("label", "datum.detail === ''", 0, true),
+      text("label", "datum.detail !== ''", -8, true),
+      text("detail", "datum.detail !== ''", 9, false),
+    ],
+    config: baseConfig(),
+  } as ChartDef["spec"];
+}
+
 function matrixSpec(rows: ResultRow[], areaLabel: string): ChartDef["spec"] {
+  if (hasAttempts(rows)) return multiMatrixSpec(rows, areaLabel);
   const values = rows.map((r) => {
     const pts = scoreText(r);
     return {
@@ -111,6 +164,106 @@ function matrixSpec(rows: ResultRow[], areaLabel: string): ChartDef["spec"] {
     ],
     config: baseConfig(),
   } as ChartDef["spec"];
+}
+
+/**
+ * Messgröße bei mehreren Versuchen (Konzept 11.3): je Aufgabe eine Zeile pro Versuch mit Punkt und Wert, darunter Median
+ * und Spanne als Text, der Median zusätzlich als senkrechter Strich. Ohne Median (offene Kosten) entfällt der Strich.
+ */
+function multiMeasureSpec(o: {
+  rows: ResultRow[];
+  title: string;
+  subtitle: string[];
+  axisTitle: string;
+  value: (r: ResultRow) => number | null;
+  valueText: (v: number) => string;
+  missingText: (r: ResultRow) => string;
+  /** Median je Aufgabe in der Einheit der Achse und Textzeile dazu */
+  median: (r: VerifyTaskRow) => number | null;
+  summaryText: (r: VerifyTaskRow) => string;
+  summary: VerifyTaskRow[];
+}): ChartDef["spec"] {
+  const attempts = [...new Set(o.rows.map((r) => r.attempt))].sort((a, b) => a - b);
+  const slots = [...attempts.map((a) => `Versuch ${a}`), "Median"];
+  const values = o.rows.map((r) => {
+    const v = o.value(r);
+    const status = isBudgetStop(r) ? `${r.status_label} (Budget)` : r.status_label;
+    return {
+      kind: "versuch",
+      task: taskLabel(r),
+      attempt: `Versuch ${r.attempt}`,
+      status: r.status,
+      shape: r.aborted ? "triangle-up" : r.status === "infra_error" ? "square" : "circle",
+      value: v,
+      label: `${r.attempt}: ${v === null ? o.missingText(r) : `${o.valueText(v)}${r.status === "passed" ? "" : ` · ${status}`}`}${r.human_decided ? "*" : ""}`,
+    };
+  });
+  const tasks = [...new Set(values.map((v) => v.task))];
+  const summaries = o.summary.map((s) => ({ kind: "median", task: `${s.task_id} · ${s.title}`, attempt: "Median", value: o.median(s), label: o.summaryText(s) }));
+  const y = { field: "task", type: "nominal", sort: null, title: null, scale: { domain: tasks, paddingInner: 0.12, paddingOuter: 0.06 }, axis: { labelLimit: 250, labelPadding: 8 } };
+  const yOffset = { field: "attempt", type: "nominal", sort: null, scale: { domain: slots } };
+  const x = { field: "value", type: "quantitative", title: o.axisTitle, scale: { zero: true, nice: true }, axis: { tickCount: 5, labelFlush: false } };
+  const valueLabel = (halo: boolean) => ({
+    transform: [{ filter: "datum.kind === 'versuch' && datum.value !== null" }],
+    // Weißer Rand, damit Gitterlinien und Medianstrich die Beschriftung nicht kreuzen
+    mark: { type: "text", align: "left", dx: 9, fontSize: 12, color: "#1a1a1a", ...(halo ? { stroke: "#ffffff", strokeWidth: 4, color: "#ffffff" } : {}) },
+    encoding: { x: { field: "value", type: "quantitative" }, yOffset, text: { field: "label", type: "nominal" } },
+  });
+  return {
+    $schema: VEGA_LITE_SCHEMA,
+    title: { text: o.title, subtitle: [...o.subtitle, ...(o.rows.some((r) => r.human_decided) ? ["* menschlich geprüft"] : [])] },
+    width: MULTI_PLOT_WIDTH,
+    // Schritt je Aufgabe; Vega-Lite teilt ihn über yOffset auf die Versuche und die Medianzeile auf
+    height: { step: ATTEMPT_LINE * slots.length + 8, for: "position" },
+    padding: 16,
+    data: { values: [...values, ...summaries] },
+    encoding: { y },
+    layer: [
+      {
+        name: "median",
+        transform: [{ filter: "datum.kind === 'median' && datum.value !== null" }],
+        mark: { type: "rule", color: "#1a1a1a", strokeWidth: 1.5, strokeDash: [4, 3] },
+        encoding: { x, y: { ...y, bandPosition: 0 }, y2: { field: "task", bandPosition: attempts.length / slots.length } },
+      },
+      { ...valueLabel(true), name: "werte_text_rand" },
+      {
+        name: "werte",
+        transform: [{ filter: "datum.kind === 'versuch' && datum.value !== null" }],
+        mark: { type: "point", filled: true, opacity: 1, size: 90, strokeWidth: 1, stroke: "#1a1a1a" },
+        encoding: {
+          x,
+          yOffset,
+          shape: { field: "shape", type: "nominal", scale: null },
+          color: { field: "status", type: "nominal", scale: { domain: STATUS_ORDER, range: STATUS_ORDER.map((s) => STATUS_COLORS[s].fill) }, legend: null },
+        },
+      },
+      { ...valueLabel(false), name: "werte_text" },
+      {
+        name: "fehlend_text",
+        transform: [{ filter: "datum.kind === 'versuch' && datum.value === null" }],
+        mark: { type: "text", align: "left", x: 4, fontSize: 12, fontStyle: "italic", color: "#444444" },
+        encoding: { yOffset, text: { field: "label", type: "nominal" } },
+      },
+      {
+        name: "median_text",
+        transform: [{ filter: "datum.kind === 'median'" }],
+        mark: { type: "text", align: "left", x: 4, fontSize: 12, fontWeight: 600, color: "#1a1a1a" },
+        encoding: { yOffset, text: { field: "label", type: "nominal" } },
+      },
+    ],
+    config: baseConfig(),
+  } as ChartDef["spec"];
+}
+
+/** „Median 1,0 min (0,7 bis 1,2 min)“ */
+function spreadLabel(s: Spread, fmt: (v: number) => string): string {
+  return s.n === 1 ? fmt(s.median) : `Median ${fmt(s.median)} (${fmt(s.min)} bis ${fmt(s.max)})`;
+}
+
+function costSummaryLabel(r: VerifyTaskRow, fmt: (v: number) => string): string {
+  const median = r.cost_settled_attempts < r.started ? `Median offen: ${r.cost_settled_attempts} von ${r.started} Versuchen abgerechnet` : r.cost_eur ? spreadLabel(r.cost_eur, fmt) : "Median unbekannt";
+  const success = r.pending_review > 0 ? "Kosten je Erfolg offen" : r.passed === 0 ? "kein Erfolg" : r.cost_per_success_eur === null ? "Kosten je Erfolg offen" : `je Erfolg ${fmt(r.cost_per_success_eur)}${r.passed === 1 ? " (ein Erfolg)" : ""}`;
+  return `${median}; ${success}`;
 }
 
 /**
@@ -193,12 +346,20 @@ export function buildCharts(ds: ResultDataset, opts: { eurPerUsd: number | null 
   for (const { id, label } of AREAS) {
     const rows = ds.rows.filter((r) => r.area === id);
     if (!rows.length) continue;
+    const multi = hasAttempts(rows);
+    const summary = multi ? buildVerifySummary({ rows, areas: [] }) : [];
+    // Vier Nachkommastellen, sonst weicht die gerundete Beschriftung von der Tabelle ab (104,7 s: 1,7 min statt 1,8 min)
+    const minutesValue = (r: ResultRow) => (r.elapsed_seconds === null ? null : Number((r.elapsed_seconds / 60).toFixed(4)));
+    const minutesText = (v: number) => `${deNumber(v, 1)} min`;
+    const eurText = (v: number) => `${deNumber(v, 4)} €`;
+    const fx = opts.eurPerUsd !== null ? `, umgerechnet mit 1 USD = ${deNumber(opts.eurPerUsd, 4)} EUR` : "";
+    const legend = "Gestrichelte Linie = Median, Dreieck = abgebrochen, Quadrat = Infrastrukturfehler";
     charts.push({
       name: `ergebnis-${id}`,
       kind: "ergebnis",
       area: id,
       title: `Ergebnisübersicht – ${label}`,
-      description: `Status je Aufgabe im Bereich ${label}: ${rows.map((r) => `${r.task_id} ${r.status_label}${scoreDescription(r)}`).join(", ")}.`,
+      description: `Status je Aufgabe im Bereich ${label}: ${rows.map((r) => `${r.task_id}${multi ? ` Versuch ${r.attempt}` : ""} ${r.status_label}${scoreDescription(r)}`).join(", ")}.`,
       spec: matrixSpec(rows, label),
     });
     charts.push({
@@ -207,13 +368,24 @@ export function buildCharts(ds: ResultDataset, opts: { eurPerUsd: number | null 
       area: id,
       title: `Dauer je Aufgabe – ${label}`,
       description: `Gemessene End-to-End-Zeit je Aufgabe im Bereich ${label} in Minuten; Abbrüche als Dreieck, fehlende Zeiten als Text.`,
-      spec: measureSpec({
+      spec: multi ? multiMeasureSpec({
+        rows,
+        title: `Dauer je Aufgabe – ${label}`,
+        subtitle: ["End-to-End-Zeit des Arbeitsauftrags je Versuch, ohne Bewertung", legend],
+        axisTitle: "Minuten",
+        value: minutesValue,
+        valueText: minutesText,
+        missingText: (r) => missingStatus(r, "keine Zeit gemessen"),
+        median: (s) => (s.elapsed_seconds === null ? null : s.elapsed_seconds.median / 60),
+        summaryText: (s) => (s.elapsed_seconds === null ? "Median unbekannt" : spreadLabel(s.elapsed_seconds, (v) => minutesText(v / 60))),
+        summary,
+      }) : measureSpec({
         rows,
         title: `Dauer je Aufgabe – ${label}`,
         subtitle: "End-to-End-Zeit des Arbeitsauftrags ohne Bewertung; Dreieck = abgebrochen, Quadrat = Infrastrukturfehler",
         axisTitle: "Minuten",
-        value: (r) => (r.elapsed_seconds === null ? null : Number((r.elapsed_seconds / 60).toFixed(2))),
-        valueText: (v) => `${deNumber(v, 1)} min`,
+        value: minutesValue,
+        valueText: minutesText,
         missingText: (r) => missingStatus(r, "keine Zeit gemessen"),
         mark: "point",
       }),
@@ -224,13 +396,24 @@ export function buildCharts(ds: ResultDataset, opts: { eurPerUsd: number | null 
       area: id,
       title: `Kosten je Aufgabe – ${label}`,
       description: `Kandidatenkosten je Versuch im Bereich ${label} in EUR, einschließlich Fehlschlägen; offene Beträge als Text.`,
-      spec: measureSpec({
+      spec: multi ? multiMeasureSpec({
         rows,
         title: `Kosten je Aufgabe – ${label}`,
-        subtitle: `Kandidatenkosten je Versuch ohne Judgekosten${opts.eurPerUsd !== null ? `, umgerechnet mit 1 USD = ${deNumber(opts.eurPerUsd, 4)} EUR` : ""}`,
+        subtitle: [`Kandidatenkosten je Versuch ohne Judgekosten${fx}`, legend],
         axisTitle: "EUR",
         value: (r) => r.cost_eur,
-        valueText: (v) => `${deNumber(v, 4)} €`,
+        valueText: eurText,
+        missingText: (r) => missingStatus(r, "Kosten unbekannt"),
+        median: (s) => s.cost_eur?.median ?? null,
+        summaryText: (s) => costSummaryLabel(s, eurText),
+        summary,
+      }) : measureSpec({
+        rows,
+        title: `Kosten je Aufgabe – ${label}`,
+        subtitle: `Kandidatenkosten je Versuch ohne Judgekosten${fx}`,
+        axisTitle: "EUR",
+        value: (r) => r.cost_eur,
+        valueText: eurText,
         missingText: (r) => missingStatus(r, "Kosten unbekannt"),
         mark: "bar",
       }),
@@ -284,8 +467,8 @@ function metricsFor(f: LoadedFont): GlyphWidths {
 
 /** Zeichen in Diagrammtexten, die die Berichtsschrift nicht enthält (würden als Ersatzglyph erscheinen) */
 export function chartTexts(chart: ChartDef): string[] {
-  const spec = chart.spec as unknown as { title: { text: string; subtitle: string }; data: { values: Array<Record<string, unknown>> } };
-  return [spec.title.text, spec.title.subtitle, ...spec.data.values.flatMap((v) => [v.task, v.label, v.attempt].filter((x): x is string => typeof x === "string"))];
+  const spec = chart.spec as unknown as { title: { text: string; subtitle: string | string[] }; data: { values: Array<Record<string, unknown>> } };
+  return [spec.title.text, ...[spec.title.subtitle].flat(), ...spec.data.values.flatMap((v) => [v.task, v.label, v.detail, v.attempt].filter((x): x is string => typeof x === "string"))];
 }
 
 /** SVG aus der Spezifikation; ergänzt `<title>` und `<desc>` (Konzept 11.4: Titel, Beschreibung, feste viewBox, Hintergrund). */

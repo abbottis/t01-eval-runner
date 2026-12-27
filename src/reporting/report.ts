@@ -6,6 +6,7 @@ import type { Ledger, RejectionRow, RequestRow, Role } from "../accounting/ledge
 import { nanoToUsd, nanoUsdToEur } from "../accounting/money.ts";
 import type { SuiteProvenance } from "../suite/load.ts";
 import { effectiveStatus, type ReviewList } from "./review.ts";
+import { isBudgetStop } from "./verify-summary.ts";
 import { buildEstimateComparison, type EstimateComparison, LIMIT_CODES, renderComparisonMarkdown } from "./estimate-comparison.ts";
 
 /**
@@ -122,14 +123,20 @@ export interface ReportData {
   /**
    * Erfolgszahlen (Konzept 6.2, Abnahmetest 39): Solange eine Bestehensentscheidung offen ist, sind Quote und
    * Kosten je Erfolg vorläufig; offene Fälle zählen weder als Erfolg noch als Misserfolg.
+   * Abgebrochene Trials bleiben im Nenner (Konzept 6.3, ab v0.3.3); vorher fehlten sie und die Quote war zu hoch.
    */
   outcome: {
     passed: number;
     failed: number;
     pending_review: number;
-    /** Bestanden / abgeschlossen bewertete; null, solange ein Fall offen ist */
+    /** Abgebrochene Trials, davon `budget_stops` an der Budgetgrenze des Experiments (sagt nichts über das Modell) */
+    aborted: number;
+    budget_stops: number;
+    /** Nenner der Quote: gestartete Trials ohne Infrastrukturfehler (bestanden, nicht bestanden, abgebrochen, offen) */
+    attempted: number;
+    /** Bestanden / `attempted`; null, solange ein Fall offen ist */
     success_rate: number | null;
-    /** Untergrenze bei offenen Fällen: bestanden / (bestanden + nicht bestanden + offen); nur zur Orientierung */
+    /** Untergrenze bei offenen Fällen: bestanden / `attempted`; nur zur Orientierung */
     success_rate_provisional_min: number | null;
     /** Kandidatenkosten je Erfolg in USD; null bei offenen Fällen oder ohne Erfolg */
     cost_per_success_usd: number | null;
@@ -166,6 +173,8 @@ export interface ReportScope {
   run?: { run_id: string; stop_reason: string | null };
   /** Prüfliste mit menschlichen Prüfungen; ihr Ergebnis gilt für alle Zählungen (v0.3.2) */
   review?: ReviewList;
+  /** Grund je Trial aus `results.json`, um Abbrüche an der Budgetgrenze auszuweisen (v0.3.3) */
+  reasons?: Record<string, string | null>;
 }
 
 export function buildReport(
@@ -228,7 +237,7 @@ export function buildReport(
   const status_counts = { passed: 0, failed: 0, limit_stopped: 0, infra_error: 0, not_run: 0, pending_review: 0 } as Record<TrialStatus, number>;
   for (const t of trialSummaries) if (t.status) status_counts[t.status]++;
   const passed = status_counts.passed;
-  const decided = passed + status_counts.failed;
+  const attempted = passed + status_counts.failed + status_counts.limit_stopped + status_counts.pending_review;
   const pending = status_counts.pending_review;
   const candidateCost = trialSummaries.filter((t) => t.role === "candidate").map((t) => t.cost_usd);
   const candidateUsd = candidateCost.some((c) => c === null) ? null : candidateCost.reduce<number>((a, b) => a + (b ?? 0), 0);
@@ -236,8 +245,11 @@ export function buildReport(
     passed,
     failed: status_counts.failed,
     pending_review: pending,
-    success_rate: pending === 0 && decided > 0 ? passed / decided : null,
-    success_rate_provisional_min: pending > 0 ? passed / (decided + pending) : null,
+    aborted: status_counts.limit_stopped,
+    budget_stops: trialSummaries.filter((t) => t.status && isBudgetStop({ status: t.status, reason: scope.reasons?.[t.trial_id] ?? null })).length,
+    attempted,
+    success_rate: pending === 0 && attempted > 0 ? passed / attempted : null,
+    success_rate_provisional_min: pending > 0 ? passed / attempted : null,
     cost_per_success_usd: pending === 0 && passed > 0 && candidateUsd !== null ? candidateUsd / passed : null,
     final: pending === 0,
   };
@@ -312,6 +324,23 @@ export function renderRejectionsCsv(data: ReportData): string {
 const fmt = (v: number | null, digits = 4) => (v === null ? "unbekannt" : v.toFixed(digits));
 const int = (v: number | null) => (v === null ? "unbekannt" : String(v));
 
+const de = (v: number, digits: number) => v.toFixed(digits).replace(".", ",");
+
+/** Quote mit ausgeschriebenen Zahlen, z. B. „1 von 7 (14,3 %); 6 der 7 Trials abgebrochen“ (v0.3.3) */
+export function successRateText(data: Pick<ReportData, "outcome" | "status_counts">): string {
+  const o = data.outcome;
+  if (o.attempted === 0) return "unbekannt, kein Trial mit Ergebnis";
+  const share = `${o.passed} von ${o.attempted} (${de((o.passed / o.attempted) * 100, 1)} %)`;
+  const budget = o.budget_stops ? `, darunter ${o.budget_stops} an der Budgetgrenze des Experiments (sagt nichts über das Modell)` : "";
+  const aborted = o.aborted ? `; ${o.aborted} der ${o.attempted} Trials abgebrochen${budget}` : "";
+  const outside = [
+    ...(data.status_counts.infra_error ? [`${data.status_counts.infra_error} Infrastrukturfehler`] : []),
+    ...(data.status_counts.not_run ? [`${data.status_counts.not_run} nicht ausgeführt`] : []),
+  ];
+  const excluded = outside.length ? `; nicht mitgezählt: ${outside.join(", ")}` : "";
+  return `${o.final ? "" : "vorläufig, mindestens "}${share}${aborted}${o.final ? "" : `; ${o.pending_review} offen`}${excluded}`;
+}
+
 export function renderMarkdown(data: ReportData): string {
   const m = data.manifest;
   const b = data.budget;
@@ -332,8 +361,7 @@ export function renderMarkdown(data: ReportData): string {
   if (b.excluded_runs?.length) out.push(sharedLedgerSentence(b.excluded_runs), "");
   out.push("## Trials", "");
   const o = data.outcome;
-  const rate = o.success_rate !== null ? `${(o.success_rate * 100).toFixed(1)} %` : o.success_rate_provisional_min !== null ? `vorläufig, mindestens ${(o.success_rate_provisional_min * 100).toFixed(1)} % bei ${o.pending_review} offenen Fällen` : "unbekannt";
-  out.push(`Erfolge: bestanden ${o.passed}, nicht bestanden ${o.failed}, offen ${o.pending_review}. Quote: ${rate}. Kosten je Erfolg: ${o.cost_per_success_usd !== null ? `${o.cost_per_success_usd.toFixed(6)} USD` : o.final ? "unbekannt" : "vorläufig, keine endgültige Zahl"}.`, "");
+  out.push(`Erfolge: bestanden ${o.passed}, nicht bestanden ${o.failed}, abgebrochen ${o.aborted}, offen ${o.pending_review}. Quote: ${successRateText(data)}. Kosten je Erfolg: ${o.cost_per_success_usd !== null ? `${de(o.cost_per_success_usd, 6)} USD` : !o.final ? "vorläufig, keine endgültige Zahl" : o.passed === 0 ? "kein Erfolg" : "unbekannt"}.`, "");
   out.push(
     `Status: ${Object.entries(data.status_counts).map(([k, v]) => `${k} ${v}`).join(", ")}`,
     "",
