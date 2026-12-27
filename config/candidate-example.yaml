@@ -31,7 +31,7 @@ experiment:
   active_deadline_total_minutes: 240    # Screen + Verify zusammen
 
 evaluation:
-  judge_pair: calibrated-pair-v1
+  judge_pair: t01-judges-3              # muss der pair_id im Suite-Manifest gleichen, sonst kein Start; Suite v0.1.0: t01-judges-3
   weights: [0.5, 0.5]                   # exakt 1:1
   apply_same_pair_to_all_candidates: true
 

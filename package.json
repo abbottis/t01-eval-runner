@@ -2,6 +2,7 @@
   "name": "t01-eval-runner",
   "version": "0.3.4",
   "private": true,
+  "license": "MIT",
   "description": "Ausführungssoftware für T01 Praxis-Eval: CLI, Proxy, Kostenkontrolle, Provideradapter, Berichte",
   "type": "module",
   "engines": {
