@@ -5,6 +5,7 @@ import { SuiteManifest } from "../../contracts/index.ts";
 import { Ledger } from "../accounting/ledger.ts";
 import { mergedReviews, type ScreenResult } from "../controller/screen.ts";
 import { loadSettlements } from "../accounting/settlement-files.ts";
+import { loadAbortedWork } from "../reporting/aborted-grades.ts";
 import { writeRunReport } from "../reporting/bundle.ts";
 import type { TaskInfo } from "../reporting/dataset.ts";
 import { buildReport, type ReportData } from "../reporting/report.ts";
@@ -16,7 +17,8 @@ import { runnerState } from "./runner-state.ts";
  * `npm run report -- --run <laufordner> [--suite <pfad>]`
  *
  * Neuauswertung eines vorhandenen Laufs aus Rohdaten (Abnahmetest 16, 40): liest `results.json`, `ledger.sqlite`,
- * den Laufstand aus `report.json` und menschliche Prüfungen aus `reviews/`, und schreibt alle Berichtsdateien neu.
+ * den Laufstand aus `report.json`, menschliche Prüfungen aus `reviews/` und, falls vorhanden, den Arbeitsstand
+ * abgebrochener Trials aus `aborted-grades.json` (v0.3.4), und schreibt alle Berichtsdateien neu.
  * Kein Modell-, Provider- oder Netzaufruf. `--suite` liefert Bereich und Titel für Läufe vor C.5.
  */
 
@@ -57,7 +59,8 @@ export async function runReport(argv: string[], deps: ReportDeps = {}): Promise<
   const j = result.trials.find((t) => t.grade?.judging?.pair_id)?.grade?.judging;
   const current = j?.pair_id && j.pair_version ? { pair_id: j.pair_id, pair_version: j.pair_version, prompt_sha256: j.prompt_sha256 } : null;
   // Verify: Prüfungen aus dem Screen-Ordner gelten weiter, eigene gehen vor
-  const humanReviews = result.verify ? await mergedReviews([dirname(resolve(dir, result.verify.ledger_path)), dir]) : await loadHumanReviews(dir);
+  const runDirs = result.verify ? [dirname(resolve(dir, result.verify.ledger_path)), dir] : [dir];
+  const humanReviews = result.verify ? await mergedReviews(runDirs) : await loadHumanReviews(dir);
   const review = buildReviewList(result.trials, { current, humanReviews });
   // Verify (v0.3.0): gemeinsames Kostenbuch im Screen-Ordner
   const ledgerFile = result.verify ? resolve(dir, result.verify.ledger_path) : join(dir, "ledger.sqlite");
@@ -75,7 +78,8 @@ export async function runReport(argv: string[], deps: ReportDeps = {}): Promise<
   }
   try {
     const settlements = await loadSettlements(dirname(ledgerFile));
-    const out = await writeRunReport({ outDir: dir, result, report, review, taskInfo, settlements, renderer: deps.renderer ?? runnerState() });
+    const aborted = await loadAbortedWork(runDirs, result.trials);
+    const out = await writeRunReport({ outDir: dir, result, report, review, taskInfo, settlements, ...(aborted ? { aborted } : {}), renderer: deps.renderer ?? runnerState() });
     const failed = Object.entries(out.publication.render_checks).filter(([, v]) => typeof v === "object" && !v.ok).map(([k]) => k);
     log(JSON.stringify({ run_dir: dir, files: out.files.length, render_checks_failed: failed, render_error: out.publication.render_error }));
     return failed.length ? 4 : 0;

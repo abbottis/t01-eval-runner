@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ScreenResult } from "../controller/screen.ts";
+import { type AbortedSource, type AbortedWork, renderAbortedCsv } from "./aborted-grades.ts";
 import { buildCharts, type ChartDef, chartTexts, renderPng, renderSvg, specJson } from "./charts.ts";
 import { checkEmbeddedFont, checkOffline, markdownImages, type OfflineCheck } from "./checks.ts";
 import { buildDataset, renderSummaryCsv, type ResultDataset, type TaskInfo } from "./dataset.ts";
@@ -43,6 +44,8 @@ export interface RunReportInput {
   taskInfo?: Map<string, TaskInfo>;
   /** Gebuchte Schlussabrechnungen über den Key-Verbrauch im Ordner des Kostenbuchs (v0.3.1) */
   settlements?: SettlementSummary[];
+  /** Nachträglich geprüfter Arbeitsstand abgebrochener Trials (v0.3.4); ohne ihn bleibt der Bericht unverändert */
+  aborted?: AbortedWork;
   /** Stand des Runners, der den Bericht erzeugt (bei Neuauswertung neuer als der Laufstand) */
   renderer: { version: string; commit: string };
 }
@@ -84,6 +87,8 @@ export interface Publication {
     renderer: { version: string; commit: string };
     grader_images: NonNullable<ReportData["manifest"]["grader_images"]> | null;
     font: { family: string; files: Array<{ file: string; sha256: string }> };
+    /** Herkunft des Arbeitsstands abgebrochener Trials (v0.3.4); fehlt ohne `aborted-grades.json` */
+    aborted_grades?: AbortedSource[];
   };
   judging: {
     weighting: "1:1";
@@ -116,6 +121,8 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   // Verify (v0.3.0): Übersicht je Aufgabe über alle drei Versuche
   const verifyRows = report.manifest.preset === "verify" ? buildVerifySummary(dataset) : null;
   if (verifyRows) put("verify-summary.csv", renderVerifySummaryCsv(verifyRows));
+
+  if (input.aborted) put("aborted-work.csv", renderAbortedCsv([...input.aborted.trials.values()]));
 
   let renderError: string | null = null;
   const charts: Array<{ def: ChartDef; svg: string }> = [];
@@ -155,6 +162,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     stopReason: result.stop_reason,
     charts,
     ...(verifyRows ? { verify: verifyRows } : {}),
+    ...(input.aborted ? { aborted: input.aborted } : {}),
   };
   const md = renderFullMarkdown(doc);
   put("report.md", md);
@@ -197,11 +205,13 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const exhausted = rows.filter((r) => r.reasoning_exhausted > 0);
   const overLimit = rows.filter((r) => r.output_over_limit > 0);
   const budgetStops = rows.filter(isBudgetStop);
+  const graded = [...(input.aborted?.trials.values() ?? [])].filter((t) => t.outcome === "graded");
   const warnings = [
     m.preset === "verify" ? "Verify: drei Versuche je Aufgabe einschließlich Screen, Einzelprofilbericht ohne Profilvergleich" : "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
     ...(m.verify?.condition_warnings ?? []),
     ...(rows.some((r) => r.cost_sources.includes("key_residual")) ? [keyResidualWarning(settlements)] : []),
     ...(budgetStops.length ? [`${budgetStops.length} Trial(s) durch die Budgetgrenze beendet (${budgetStops.map((r) => r.trial_id).join(", ")}): gebundene Reservierungen zählen nach Konzept 7.4 Punkt 1 mit, der Abbruch sagt nichts über das Modell; kein Ersatz nach 7.1`] : []),
+    ...(graded.length ? [`${graded.length} abgebrochene(r) Trial(s) mit nachträglich technisch geprüftem Arbeitsstand: kein bestandenes Ergebnis, zählt in keiner Quote`] : []),
     ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
     ...(m.tokenizer?.estimate_gate === "incremental" && !m.tokenizer.estimate_rule ? ["Inputschätzung im Prüfmodus (--estimate-gate incremental), nicht zur Veröffentlichung"] : []),
     ...(m.runner_commit.endsWith("+dirty") || m.runner_commit === "unbekannt" ? [`Runnerstand nicht eindeutig: ${m.runner_commit}`] : []),
@@ -240,6 +250,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
       renderer: input.renderer,
       grader_images: m.grader_images ?? null,
       font: { family: FONT_FAMILY, files: FONT_FILES.map((f) => ({ file: f.file, sha256: f.sha256 })) },
+      ...(input.aborted ? { aborted_grades: input.aborted.sources } : {}),
     },
     judging: {
       weighting: "1:1",
