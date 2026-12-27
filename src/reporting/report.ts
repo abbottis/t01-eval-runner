@@ -5,6 +5,7 @@ import type { FxRate, RoutePrice, TrialStatus } from "../../contracts/index.ts";
 import type { Ledger, RejectionRow, RequestRow, Role } from "../accounting/ledger.ts";
 import { nanoToUsd, nanoUsdToEur } from "../accounting/money.ts";
 import type { SuiteProvenance } from "../suite/load.ts";
+import { effectiveStatus, type ReviewList } from "./review.ts";
 import { buildEstimateComparison, type EstimateComparison, LIMIT_CODES, renderComparisonMarkdown } from "./estimate-comparison.ts";
 
 /**
@@ -89,6 +90,8 @@ export interface TrialSummary {
   role: Role;
   /** null bei Judge-Einträgen: Sie haben keinen eigenen Trialstatus, ihr Urteil steht beim Kandidatentrial */
   status: TrialStatus | null;
+  /** Automatischer Status; nur vorhanden, wenn eine menschliche Prüfung über `status` entschieden hat (ab v0.3.2) */
+  status_automatic?: TrialStatus;
   requests: number;
   input_tokens: number | null;
   output_tokens: number | null;
@@ -112,6 +115,8 @@ export interface ReportData {
     roles: RoleBudget[];
     total: { limit_usd: number; settled_usd: number; open_usd: number; remaining_usd: number; settled_eur: number; open_eur: number };
     stop_reason: string | null;
+    /** Andere Läufe im selben Kostenbuch (Verify-Fortsetzung), deren Kosten dieser Screen-Bericht nicht enthält (ab v0.3.2) */
+    excluded_runs?: string[];
   };
   status_counts: Record<TrialStatus, number>;
   /**
@@ -152,17 +157,34 @@ export function isReasoningExhausted(r: Pick<RequestRow, "status" | "output_toke
 
 const sumOrNull = (vals: (number | null)[]): number | null => (vals.some((v) => v === null) ? null : vals.reduce<number>((a, b) => a + (b ?? 0), 0));
 
+export interface ReportScope {
+  /**
+   * Nur dieser Lauf (Screen, v0.3.2): Eine Verify-Fortsetzung bucht in dasselbe Kostenbuch; ein später neu erzeugter
+   * Screen-Bericht darf ihre Requests, Trials, Ablehnungen und einen Stopp daraus nicht enthalten.
+   * Fehlt die Angabe (Verify), gilt der Bericht für das ganze Experiment.
+   */
+  run?: { run_id: string; stop_reason: string | null };
+  /** Prüfliste mit menschlichen Prüfungen; ihr Ergebnis gilt für alle Zählungen (v0.3.2) */
+  review?: ReviewList;
+}
+
 export function buildReport(
   ledger: Ledger,
   experimentId: string,
   manifest: RunManifest,
   trialStatuses: Record<string, TrialStatus>,
+  scope: ReportScope = {},
 ): ReportData {
   const e = ledger.getExperiment(experimentId);
   if (!e) throw new Error(`Experiment ${experimentId} nicht im Kostenbuch`);
-  const requests = ledger.listRequests(experimentId);
-  const trials = ledger.listTrials(experimentId);
-  const rejections = ledger.listRejections(experimentId);
+  const run = scope.run;
+  const inScope = (r: { run_id: string | null }) => !run || r.run_id === run.run_id;
+  const allTrials = ledger.listTrials(experimentId);
+  const requests = ledger.listRequests(experimentId).filter(inScope);
+  const trials = allTrials.filter(inScope);
+  const rejections = ledger.listRejections(experimentId).filter(inScope);
+  const excludedRuns = [...new Set(allTrials.filter((t) => !inScope(t)).map((t) => t.run_id))].sort();
+  const humans = new Map((scope.review?.items ?? []).map((i) => [i.trial_id, i.human]));
 
   const roles: RoleBudget[] = (["candidate", "judge", "setup"] as Role[]).map((role) => {
     const rows = requests.filter((r) => r.role === role);
@@ -178,11 +200,17 @@ export function buildReport(
     const rows = requests.filter((r) => r.trial_id === t.trial_id);
     const settled = rows.filter((r) => r.status === "settled");
     const open = rows.length - settled.length;
+    const automatic = t.role === "candidate" ? (trialStatuses[t.trial_id] ?? "not_run") : null;
+    const human = automatic === null ? null : humans.get(t.trial_id);
+    const status = automatic === null ? null : effectiveStatus(automatic, human);
+    // Auch bei gleichem Ergebnis: Das Feld zeigt, dass eine Prüfung entschieden hat
+    const decidedByHuman = human && (status === "passed" || status === "failed");
     return {
       trial_id: t.trial_id,
       task_id: t.task_id,
       role: t.role,
-      status: t.role === "candidate" ? (trialStatuses[t.trial_id] ?? "not_run") : null,
+      status,
+      ...(decidedByHuman ? { status_automatic: automatic! } : {}),
       requests: rows.length,
       // Solange ein Request offen ist, ist die Summe unbekannt
       input_tokens: open ? null : sumOrNull(settled.map((r) => r.input_tokens)),
@@ -228,7 +256,9 @@ export function buildReport(
         settled_eur: nanoUsdToEur(settledAll, e.eur_per_usd),
         open_eur: nanoUsdToEur(openAll, e.eur_per_usd),
       },
-      stop_reason: e.halted_reason,
+      // Der Stopp steht am Experiment; mit weiteren Läufen im Kostenbuch gilt der gespeicherte Stoppgrund des eigenen Laufs
+      stop_reason: run && excludedRuns.length ? run.stop_reason : e.halted_reason,
+      ...(excludedRuns.length ? { excluded_runs: excludedRuns } : {}),
     },
     status_counts,
     outcome,
@@ -299,6 +329,7 @@ export function renderMarkdown(data: ReportData): string {
   for (const r of b.roles) out.push(`| ${r.role} | ${fmt(r.limit_usd)} | ${fmt(r.settled_usd)} | ${fmt(r.open_usd)} | ${fmt(r.remaining_usd)} |`);
   out.push(`| **gesamt** | ${fmt(b.total.limit_usd)} | ${fmt(b.total.settled_usd)} | ${fmt(b.total.open_usd)} | ${fmt(b.total.remaining_usd)} |`, "");
   out.push(`Abgerechnet ${b.total.settled_eur.toFixed(4)} EUR, offen ${b.total.open_eur.toFixed(4)} EUR. Stoppgrund: ${b.stop_reason ?? "keiner"}.`, "");
+  if (b.excluded_runs?.length) out.push(sharedLedgerSentence(b.excluded_runs), "");
   out.push("## Trials", "");
   const o = data.outcome;
   const rate = o.success_rate !== null ? `${(o.success_rate * 100).toFixed(1)} %` : o.success_rate_provisional_min !== null ? `vorläufig, mindestens ${(o.success_rate_provisional_min * 100).toFixed(1)} % bei ${o.pending_review} offenen Fällen` : "unbekannt";
@@ -312,7 +343,7 @@ export function renderMarkdown(data: ReportData): string {
 
   for (const t of data.trials) {
     out.push(
-      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status ?? "-"} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${t.reasoning_exhausted} | ${t.output_over_limit} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
+      `| ${t.trial_id} | ${t.task_id} | ${t.role} | ${t.status ?? "-"}${t.status_automatic ? ` (geprüft; automatisch ${t.status_automatic})` : ""} | ${t.requests} | ${int(t.input_tokens)} | ${int(t.output_tokens)} | ${int(t.reasoning_tokens)} | ${t.reasoning_exhausted} | ${t.output_over_limit} | ${fmt(t.cost_usd, 6)} | ${t.open_requests} | ${t.cost_sources.join(", ")} |`,
     );
   }
   out.push("");
@@ -330,6 +361,11 @@ export async function writeReport(dir: string, data: ReportData): Promise<string
   ];
   for (const [name, content] of files) await writeFile(join(dir, name), content);
   return files.map(([n]) => join(dir, n));
+}
+
+/** Hinweis im Screen-Bericht, wenn eine Verify-Fortsetzung dasselbe Kostenbuch nutzt (v0.3.2) */
+export function sharedLedgerSentence(runs: string[]): string {
+  return `Beträge und Trials nur dieses Laufs. Das Kostenbuch enthält auch ${runs.join(", ")}; Budget und Kosten des ganzen Experiments stehen im Verify-Bericht.`;
 }
 
 /** Kandidatenroute für Bericht und Methodik. */

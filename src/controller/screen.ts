@@ -553,11 +553,12 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     if (result.started) {
       const manifest = buildManifest();
       const statuses = Object.fromEntries(records.filter((r) => r.trial_id).map((r) => [r.trial_id!, r.status]));
-      const report = buildReport(ledger, experimentId, manifest, statuses);
       // Prüfliste (Konzept 6.2): abweichende Urteile, kritische Flags, Grenzfälle; ohne Modellaufruf
       // Verify: menschliche Prüfungen aus Screen- und früheren Verify-Ordnern gelten weiter (reviews/<trial_id>.json)
       const humanReviews = verify ? await mergedReviews([verify.screen.dir, ...verify.priorVerifies.map((v) => v.dir), outDir]) : undefined;
       const review = buildReviewList(records, { current: pair ? { pair_id: pair.pair_id, pair_version: pair.pair_version, prompt_sha256: pair.judges.map((j) => j.prompt.sha256) } : null, ...(humanReviews ? { humanReviews } : {}) });
+      // Screen: nur der eigene Lauf; Verify: ganzes Experiment. Prüfungen gelten für alle Zählungen (v0.3.2)
+      const report = buildReport(ledger, experimentId, manifest, statuses, { review, ...(verify ? {} : { run: { run_id: runId, stop_reason: stopReason } }) });
       // Pflichtausgabe (Konzept 11.4, Abnahmetest 15): Tabellen, Diagramme, report.html, publication.json
       const settlements = await loadSettlements(dirname(ledgerPath));
       await writeRunReport({ outDir, result, report, review, settlements, renderer: { version: opts.runner.version, commit: opts.runner.commit } });

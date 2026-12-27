@@ -28,6 +28,12 @@ export function keyResidualWarning(settlements: SettlementSummary[]): string {
   return `Kosten teilweise aus dem Key-Restverbrauch (Konzept 1.6, 7.4 Punkt 6): Tokens dieser Requests unbekannt${list.length ? `; ${list.join("; ")}` : ""}`;
 }
 
+/** Nur Abrechnungen, die Requests dieses Berichts betreffen: Ein Screen-Bericht nennt keine Buchung auf Verify-Requests (v0.3.2) */
+export function settlementsInReport(settlements: SettlementSummary[], requests: Array<{ request_id: string }>): SettlementSummary[] {
+  const ids = new Set(requests.map((r) => r.request_id));
+  return settlements.filter((s) => !s.request_ids || s.request_ids.some((id) => ids.has(id)));
+}
+
 export interface RunReportInput {
   outDir: string;
   result: Pick<ScreenResult, "experiment_id" | "run_id" | "coverage" | "stop_reason" | "trials">;
@@ -96,6 +102,7 @@ const ok = (problems: string[]): OfflineCheck => ({ ok: problems.length === 0, p
 
 export async function writeRunReport(input: RunReportInput): Promise<{ files: string[]; dataset: ResultDataset; publication: Publication }> {
   const { outDir, result, report, review } = input;
+  const settlements = settlementsInReport(input.settlements ?? [], report.requests);
   const dataset = buildDataset(result.trials, report, review, input.taskInfo ?? new Map());
   const written = new Map<string, string | Buffer>();
   const put = (path: string, content: string | Buffer) => written.set(path, content);
@@ -143,7 +150,8 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     report,
     dataset,
     review,
-    coverage: result.coverage,
+    // Bestanden wie in allen Tabellen, also mit menschlichen Prüfungen; `results.json` behält den automatischen Stand
+    coverage: { ...result.coverage, passed: dataset.rows.filter((r) => r.status === "passed").length },
     stopReason: result.stop_reason,
     charts,
     ...(verifyRows ? { verify: verifyRows } : {}),
@@ -192,7 +200,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const warnings = [
     m.preset === "verify" ? "Verify: drei Versuche je Aufgabe einschließlich Screen, Einzelprofilbericht ohne Profilvergleich" : "Screen: ein Versuch je Aufgabe, kein Profilvergleich",
     ...(m.verify?.condition_warnings ?? []),
-    ...(rows.some((r) => r.cost_sources.includes("key_residual")) ? [keyResidualWarning(input.settlements ?? [])] : []),
+    ...(rows.some((r) => r.cost_sources.includes("key_residual")) ? [keyResidualWarning(settlements)] : []),
     ...(budgetStops.length ? [`${budgetStops.length} Trial(s) durch die Budgetgrenze beendet (${budgetStops.map((r) => r.trial_id).join(", ")}): gebundene Reservierungen zählen nach Konzept 7.4 Punkt 1 mit, der Abbruch sagt nichts über das Modell; kein Ersatz nach 7.1`] : []),
     ...(m.suite.provenance.mode !== "locked" ? ["unveröffentlichter Suitestand, nicht zur Veröffentlichung"] : []),
     ...(m.tokenizer?.estimate_gate === "incremental" && !m.tokenizer.estimate_rule ? ["Inputschätzung im Prüfmodus (--estimate-gate incremental), nicht zur Veröffentlichung"] : []),
@@ -236,7 +244,7 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     judging: {
       weighting: "1:1",
       pair: m.judges ?? null,
-      open_conflicts: rows.filter((r) => r.trial_id && r.criterion_conflicts.length).map((r) => ({ trial_id: r.trial_id!, criteria: r.criterion_conflicts })),
+      open_conflicts: rows.filter((r) => r.trial_id && r.criterion_conflicts.length && r.review_status !== "checked").map((r) => ({ trial_id: r.trial_id!, criteria: r.criterion_conflicts })),
     },
     results_sha256: resultsSha,
     files,

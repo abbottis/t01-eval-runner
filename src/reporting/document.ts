@@ -1,8 +1,8 @@
 import type { ChartDef } from "./charts.ts";
 import { deNumber, dePoints } from "./charts.ts";
-import { AREAS, type AreaSummary, type ResultDataset, type ResultRow } from "./dataset.ts";
+import { AREAS, type AreaSummary, type ResultDataset, type ResultRow, STATUS_LABELS } from "./dataset.ts";
 import { FONT_FAMILY, type LoadedFont } from "./fonts.ts";
-import { renderMarkdown, type ReportData, routeText, type TokenizerManifest } from "./report.ts";
+import { renderMarkdown, type ReportData, routeText, sharedLedgerSentence, type TokenizerManifest } from "./report.ts";
 import type { ReviewList } from "./review.ts";
 import type { Spread, VerifyTaskRow } from "./verify-summary.ts";
 
@@ -51,8 +51,9 @@ const rate = (v: number) => String(v).replace(".", ",");
 const pts = (v: number | null) => (v === null ? "offen" : dePoints(v));
 
 function scoreCell(r: ResultRow): string {
+  // Automatischer Endwert; der geprüfte Wert steht in der Spalte Prüfstatus
   if (r.score !== null && r.max_points !== null) return `${dePoints(r.score)}/${r.max_points}`;
-  if (r.trial_id === null || r.status === "limit_stopped" || r.status === "infra_error") return "–";
+  if (r.trial_id === null || r.status === "limit_stopped" || r.status === "infra_error" || r.human_decided) return "–";
   return "offen";
 }
 
@@ -75,8 +76,8 @@ function tableHead(d: DocumentInput): string[] {
 export function tableRow(r: ResultRow): string[] {
   return [
     `${r.task_id} · ${r.title}${r.attempt > 1 ? ` (Versuch ${r.attempt})` : ""}`,
-    r.status_label + (r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : "") + (r.output_over_limit > 0 ? `; ${outputOverLimitNote(r.output_over_limit)}` : ""),
-    r.review_status ? (REVIEW_LABELS[r.review_status] ?? r.review_status) + (r.human_score !== null ? `: ${dePoints(r.human_score)}, ${r.human_pass ? "bestanden" : "nicht bestanden"}` : "") : "–",
+    r.status_label + (r.human_decided ? ` (menschliche Prüfung; automatisch: ${STATUS_LABELS[r.status_automatic]}${r.reason ? `, ${r.reason}` : ""})` : r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : "") + (r.output_over_limit > 0 ? `; ${outputOverLimitNote(r.output_over_limit)}` : ""),
+    r.review_status ? (REVIEW_LABELS[r.review_status] ?? r.review_status) + (r.human_score !== null ? `: ${dePoints(r.human_score)}, ${r.human_pass ? "bestanden" : "nicht bestanden"}${r.human_decided ? "" : ` (zählt nicht: ${r.status_label})`}` : "") : "–",
     scoreCell(r),
     judgeCell(r, 0),
     judgeCell(r, 1),
@@ -263,6 +264,19 @@ function reviewRows(list: ReviewList): string[][] {
 }
 const REVIEW_HEAD = ["Trial", "Aufgabe", "Prüfstatus", "Gründe"];
 
+/** Geprüfte Fälle mit Herkunft (Konzept 6.2): automatisches und geprüftes Ergebnis nebeneinander (v0.3.2) */
+function checkedRows(list: ReviewList): string[][] {
+  return list.items
+    .filter((i) => i.human)
+    .map((i) => {
+      const h = i.human!;
+      const reasons = [...i.reasons, ...(i.borderline ? ["Grenzfall"] : [])].join("; ") || "–";
+      return [i.trial_id, i.task_id, `${STATUS_LABELS[i.status]}, ${pts(i.total)}`, reasons, `${h.pass ? "bestanden" : "nicht bestanden"}, ${dePoints(h.total)}`, `${h.reviewer}, ${h.reviewed_at}`, h.note ?? "–"];
+    });
+}
+const CHECKED_HEAD = ["Trial", "Aufgabe", "Automatisch", "Anlass", "Menschliche Prüfung", "Geprüft von, am", "Anmerkung"];
+const CHECKED_NOTE = "Das Ergebnis der menschlichen Prüfung gilt für alle Zählungen dieses Berichts. Judgewerte und results.json bleiben unverändert.";
+
 // ---------- HTML ----------
 
 function htmlTable(head: string[], rows: string[][], caption?: string): string {
@@ -337,11 +351,15 @@ export function renderHtml(d: DocumentInput, fonts: LoadedFont[]): string {
   const rr = reviewRows(d.review);
   out.push('<section aria-labelledby="pruefung"><h2 id="pruefung">Offene Prüffälle</h2>');
   out.push(rr.length ? htmlTable(REVIEW_HEAD, rr) : "<p>Keine offenen Prüffälle.</p>");
+  const checked = checkedRows(d.review);
+  if (checked.length) out.push("<h3>Menschlich geprüfte Fälle</h3>", `<p>${esc(CHECKED_NOTE)}</p>`, htmlTable(CHECKED_HEAD, checked));
   out.push("</section>");
 
   out.push('<section aria-labelledby="budget"><h2 id="budget">Budget (Betreiber)</h2>');
   out.push(htmlTable(BUDGET_HEAD, budgetRows(d.report)));
-  out.push(`<p>${esc(budgetSentence(d.report))}</p></section>`);
+  out.push(`<p>${esc(budgetSentence(d.report))}</p>`);
+  if (d.report.budget.excluded_runs?.length) out.push(`<p>${esc(sharedLedgerSentence(d.report.budget.excluded_runs))}</p>`);
+  out.push("</section>");
 
   out.push(`<footer>Erzeugt ohne Modellaufruf aus <code>results.json</code> und <code>ledger.sqlite</code>. Maßgeblich sind <code>summary.csv</code>, <code>report.json</code> und <code>chart-specs/</code>. Schrift: ${esc(FONT_FAMILY)} (SIL OFL 1.1).</footer>`);
   out.push("</main>", "</body>", "</html>", "");
@@ -374,6 +392,8 @@ export function renderFullMarkdown(d: DocumentInput): string {
   out.push("## Offene Prüffälle", "");
   const rr = reviewRows(d.review);
   out.push(...(rr.length ? mdTable(REVIEW_HEAD, rr) : ["Keine offenen Prüffälle."]), "");
+  const checked = checkedRows(d.review);
+  if (checked.length) out.push("### Menschlich geprüfte Fälle", "", CHECKED_NOTE, "", ...mdTable(CHECKED_HEAD, checked), "");
 
   // Kostenbericht des Betreibers (Budget, Kostenbuch je Trial) eine Ebene tiefer
   const cost = renderMarkdown(d.report)

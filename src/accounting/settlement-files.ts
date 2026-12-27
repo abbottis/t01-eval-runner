@@ -35,17 +35,19 @@ export interface SettlementSummary {
   created_at: string;
   residual_usd: number;
   open_requests: number;
+  /** Requests, auf die gebucht wurde; fehlt nur in Nachweisen ohne `allocations` */
+  request_ids?: string[];
 }
 
 /** Kurzfassung aller gebuchten Abrechnungen für den Bericht; unlesbare Dateien sind ein Fehler, kein stilles Weglassen */
 export async function loadSettlements(dir: string): Promise<SettlementSummary[]> {
   const out: SettlementSummary[] = [];
   for (const file of await existingSettlements(dir)) {
-    const s = JSON.parse(await readFile(join(dir, file), "utf8")) as Partial<SettlementSummary> & { booked?: boolean };
+    const s = JSON.parse(await readFile(join(dir, file), "utf8")) as Partial<SettlementSummary> & { booked?: boolean; allocations?: Array<{ request_id: string }> };
     if (s.booked !== true || typeof s.created_at !== "string" || typeof s.residual_usd !== "number" || typeof s.open_requests !== "number") {
       throw new Error(`${file}: unvollständiger Nachweis der Schlussabrechnung`);
     }
-    out.push({ file, created_at: s.created_at, residual_usd: s.residual_usd, open_requests: s.open_requests });
+    out.push({ file, created_at: s.created_at, residual_usd: s.residual_usd, open_requests: s.open_requests, ...(s.allocations ? { request_ids: s.allocations.map((a) => a.request_id) } : {}) });
   }
   return out;
 }

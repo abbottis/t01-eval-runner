@@ -54,7 +54,8 @@ function judged(o: { total: number | null; a: number | null; b: number | null; r
       { judge_id: "judge-b", status: "valid", total: o.b, pass: o.b === null ? null : o.b >= 16 },
     ],
     total_diff: o.a !== null && o.b !== null ? Math.abs(o.a - o.b) : null,
-    criteria: [],
+    // C1–C4 technisch je 2 Punkte, der Rest des Endwerts der Reihe nach auf C5–C10
+    criteria: Array.from({ length: 10 }, (_, i) => ({ id: `C${i + 1}`, points: i < 4 ? 2 : o.total === null ? null : Math.max(0, Math.min(2, o.total - 2 * i)) })),
     open_criteria: [],
     criterion_conflicts: o.conflicts ?? [],
     review_reasons: o.reasons ?? [],

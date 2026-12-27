@@ -160,6 +160,40 @@ describe("Verify-Fortsetzung", () => {
     expect(JSON.parse(await readFile(join(v.out_dir, "report.json"), "utf8")).budget.total.settled_usd).toBeCloseTo(sum, 12);
   });
 
+  it("Screen-Bericht nach Verify enthält nur den Screen (v0.3.2)", async () => {
+    const { runReport } = await import("../src/cli/report-run.ts");
+    const quiet = { log: () => {}, err: () => {}, renderer: { version: "0.3.0", commit: "c".repeat(40) } };
+    const read = (d: string, f: string) => readFile(join(d, f), "utf8");
+    const files = ["report.json", "report.md", "report.html", "summary.csv", "requests.csv", "rejections.csv"];
+    const s = await screen();
+    const before = Object.fromEntries(await Promise.all(files.map(async (f) => [f, await read(s.out_dir, f)])));
+    answers(4);
+    const v = await runScreen(await verifyOpts(s.experiment_id));
+    const verifyBefore = await read(v.out_dir, "report.json");
+    // Stopp während des Verify: gehört nicht in den Screen-Bericht
+    const db = new (await import("node:sqlite")).DatabaseSync(join(s.out_dir, "ledger.sqlite"));
+    db.prepare("UPDATE experiments SET halted_reason = 'Stopp im Verify'").run();
+    db.close();
+
+    expect(await runReport(["--run", s.out_dir], quiet)).toBe(0);
+    const after = JSON.parse(await read(s.out_dir, "report.json"));
+    expect(after.budget.excluded_runs).toEqual([v.run_id]);
+    delete after.budget.excluded_runs;
+    expect(after).toEqual(JSON.parse(before["report.json"]!));
+    for (const f of ["summary.csv", "requests.csv", "rejections.csv"]) expect(await read(s.out_dir, f), f).toBe(before[f]);
+    const sentence = `Beträge und Trials nur dieses Laufs. Das Kostenbuch enthält auch ${v.run_id}; Budget und Kosten des ganzen Experiments stehen im Verify-Bericht.`;
+    expect((await read(s.out_dir, "report.md")).replace(`${sentence}\n\n`, "")).toBe(before["report.md"]);
+    expect((await read(s.out_dir, "report.html")).replace(`<p>${sentence}</p>\n`, "")).toBe(before["report.html"]);
+
+    // Verify-Bericht bleibt über das ganze Experiment und zeigt dessen Stopp
+    expect(await runReport(["--run", v.out_dir], quiet)).toBe(0);
+    const verifyAfter = JSON.parse(await read(v.out_dir, "report.json"));
+    expect(verifyAfter.budget.stop_reason).toBe("Stopp im Verify");
+    verifyAfter.budget.stop_reason = null;
+    expect(verifyAfter).toEqual(JSON.parse(verifyBefore));
+    expect(verifyAfter.trials).toHaveLength(6);
+  });
+
   it("startet keine vierte Runde und dupliziert keine Trials (Abnahmetest 31)", async () => {
     const s = await screen();
     answers(4);
@@ -284,8 +318,8 @@ describe("Verify-Übersicht mit offenen Kosten und Budgetabbruch (v0.3.1)", () =
     expect(cells[5]).toBe("unbekannt: 2 von 3 Versuchen bekannt");
     expect(cells[6]).toBe("unbekannt");
     const csv = renderVerifySummaryCsv([r!]).split("\n");
-    expect(csv[0]).toMatch(/,cost_settled_attempts,tokens_known_attempts,budget_stops$/);
-    expect(csv[1]).toMatch(/,,,,,,,,,false,2,2,1$/);
+    expect(csv[0]).toMatch(/,cost_settled_attempts,tokens_known_attempts,budget_stops,human_checked$/);
+    expect(csv[1]).toMatch(/,,,,,,,,,false,2,2,1,0$/);
   });
 });
 

@@ -192,10 +192,21 @@ describe("npm run settle-open", () => {
     expect(l2.listRequests("exp-x").filter((r) => r.status !== "settled")).toHaveLength(0);
     const report = buildReport(l2, "exp-x", {} as never, {});
     expect(report.budget.total.settled_usd).toBeCloseTo(1.506, 9);
+    // Bericht nur über den Verify-Lauf bzw. nur über den ersten Lauf (v0.3.2)
+    const verifyOnly = buildReport(l2, "exp-x", {} as never, {}, { run: { run_id: "verify-x", stop_reason: null } });
+    expect(verifyOnly.budget.total.settled_usd).toBeCloseTo(0.33, 9);
+    const firstRun = verifyOnly.budget.excluded_runs!;
+    expect(firstRun).toHaveLength(1);
+    const screenOnly = buildReport(l2, "exp-x", {} as never, {}, { run: { run_id: firstRun[0]!, stop_reason: null } });
+    expect(screenOnly.budget.total.settled_usd).toBeCloseTo(1.176, 9);
     l2.close();
     const { loadSettlements } = await import("../src/accounting/settlement-files.ts");
     expect((await loadSettlements(dir)).map((x) => x.file)).toEqual(["settlement.json", "settlement-2.json"]);
-    const { keyResidualWarning } = await import("../src/reporting/bundle.ts");
+    const { keyResidualWarning, settlementsInReport } = await import("../src/reporting/bundle.ts");
+    const booked = await loadSettlements(dir);
+    expect(settlementsInReport(booked, report.requests).map((x) => x.file)).toEqual(["settlement.json", "settlement-2.json"]);
+    expect(settlementsInReport(booked, screenOnly.requests).map((x) => x.file)).toEqual(["settlement.json"]);
+    expect(settlementsInReport(booked, verifyOnly.requests).map((x) => x.file)).toEqual(["settlement-2.json"]);
     expect(keyResidualWarning(await loadSettlements(dir))).toMatch(/settlement\.json vom .* UTC: 0\.076000 USD auf 2 Request\(s\); settlement-2\.json vom .* UTC: 0\.030000 USD auf 1 Request\(s\)$/);
   });
 

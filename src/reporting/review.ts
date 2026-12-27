@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { HumanReview } from "../../contracts/index.ts";
+import { HumanReview, type TrialStatus } from "../../contracts/index.ts";
 import type { TrialRecord } from "../controller/screen.ts";
 import type { JudgedScore } from "../grading/aggregate.ts";
 import { formatIssues } from "../util/zod-issues.ts";
@@ -9,6 +9,9 @@ import { formatIssues } from "../util/zod-issues.ts";
  * Prüfliste nach dem Lauf (Konzept 6.2): abweichende Urteile, kritische Flags und Grenzfälle.
  * Liest nur gespeicherte Ergebnisse und menschliche Prüfungen; ruft kein Modell auf (Abnahmetest 40).
  * Eine abweichende Judgeversion wird nur markiert; eine Nachbewertung startet nie von selbst.
+ *
+ * Ab v0.3.2 gilt das Ergebnis einer vollständigen menschlichen Prüfung für alle Zählungen des Berichts
+ * (`effectiveStatus`). Automatischer Status und Judgewerte bleiben daneben sichtbar; `results.json` ändert sich nie.
  */
 
 export interface JudgeVersion {
@@ -20,6 +23,7 @@ export interface JudgeVersion {
 export interface ReviewItem {
   trial_id: string;
   task_id: string;
+  /** Automatischer Status aus `results.json`; das geprüfte Ergebnis steht in `human.pass` */
   status: TrialRecord["status"];
   /** automatic, needs_review oder checked (menschlich geprüft); null ohne semantische Bewertung */
   review_status: "automatic" | "needs_review" | "checked" | null;
@@ -37,8 +41,17 @@ export interface ReviewItem {
 
 export interface ReviewList {
   items: ReviewItem[];
-  /** Fälle, die vor Veröffentlichung eines Profilvergleichs geprüft werden müssen (needs_review, Flags, Grenzfälle) */
+  /** Noch ungeprüfte Fälle, die vor Veröffentlichung eines Profilvergleichs geprüft werden müssen (needs_review, Flags, Grenzfälle) */
   must_review: string[];
+}
+
+/**
+ * Status für Zählungen (v0.3.2): Eine menschliche Prüfung entscheidet über bestanden oder nicht bestanden, auch gegen
+ * das automatische Ergebnis. Sie macht aus einem Abbruch, Infrastrukturfehler oder nicht ausgeführten Trial nie ein Ergebnis.
+ */
+export function effectiveStatus(status: TrialStatus, human: { pass: boolean } | null | undefined): TrialStatus {
+  if (!human || !["passed", "failed", "pending_review"].includes(status)) return status;
+  return human.pass ? "passed" : "failed";
 }
 
 export function buildReviewList(records: TrialRecord[], opts: { current: JudgeVersion | null; humanReviews?: Map<string, HumanReview> }): ReviewList {
@@ -51,7 +64,10 @@ export function buildReviewList(records: TrialRecord[], opts: { current: JudgeVe
       opts.current !== null &&
       j.pair_id !== null &&
       (j.pair_id !== opts.current.pair_id || j.pair_version !== opts.current.pair_version || j.prompt_sha256.join(",") !== opts.current.prompt_sha256.join(","));
-    const human = opts.humanReviews?.get(r.trial_id) ?? null;
+    const given = opts.humanReviews?.get(r.trial_id) ?? null;
+    const undecided = given ? undecidedByReview(res, given) : [];
+    // Lässt die Prüfung einen offenen Punkt aus, entscheidet sie den Fall nicht
+    const human = undecided.length ? null : given;
     items.push({
       trial_id: r.trial_id,
       task_id: r.task_id,
@@ -59,7 +75,7 @@ export function buildReviewList(records: TrialRecord[], opts: { current: JudgeVe
       review_status: human ? "checked" : res.review_status,
       total: res.total,
       per_judge: res.per_judge.map((p) => ({ judge_id: p.judge_id, total: p.total, status: p.status })),
-      reasons: [...res.review_reasons, ...(j.skipped ? [`Judges nicht aufgerufen: ${j.skipped}`] : [])],
+      reasons: [...res.review_reasons, ...(j.skipped ? [`Judges nicht aufgerufen: ${j.skipped}`] : []), ...(undecided.length ? [`Prüfung von ${given!.reviewer} unvollständig, nicht entschieden: ${undecided.join(", ")}`] : [])],
       borderline: res.borderline,
       criterion_conflicts: res.criterion_conflicts,
       critical: res.critical,
@@ -67,8 +83,17 @@ export function buildReviewList(records: TrialRecord[], opts: { current: JudgeVe
       human: human ? applyHuman(res, human) : null,
     });
   }
-  const must = items.filter((i) => i.review_status === "needs_review" || i.critical.some((c) => c.source === "judge") || i.borderline).map((i) => i.trial_id);
+  const must = items.filter((i) => i.review_status !== "checked" && (i.review_status === "needs_review" || i.critical.some((c) => c.source === "judge") || i.borderline)).map((i) => i.trial_id);
   return { items, must_review: must };
+}
+
+/** Kriterien ohne Wert oder mit Konflikt und von Judges gemeldete Flags, zu denen die Prüfung nichts sagt. */
+function undecidedByReview(res: JudgedScore, h: HumanReview): string[] {
+  const criteria = new Set(h.criteria.map((c) => c.id));
+  const flags = new Set(h.critical_flags.map((f) => f.id));
+  const open = [...res.criteria.filter((c) => c.points === null).map((c) => c.id), ...res.criterion_conflicts].filter((id) => !criteria.has(id));
+  const reported = res.critical.filter((c) => c.source === "judge").map((c) => c.id).filter((id) => !flags.has(id));
+  return [...new Set([...open, ...reported])];
 }
 
 /** Korrigierte Endwertung: geprüfte Kriterien ersetzen den Mittelwert, bestätigte Flags verhindern Bestehen. */
