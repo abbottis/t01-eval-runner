@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { FxRate, type GraderImageKind } from "../../contracts/index.ts";
 import { type Runtime, runScreen, type ScreenOptions, type TaskAdapter } from "../controller/screen.ts";
+import { GuardedGraderRunner } from "../grading/artifact-guard.ts";
 import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { GraderImageMissing, graderImageKinds, resolveGraderImages, type ResolvedGraderImage } from "../sandbox/grader-images.ts";
 import { type GraderRunner, SuiteGrader } from "../grading/suite-grader.ts";
@@ -219,7 +220,8 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
 
   // Je Aufgabe ein SuiteGrader: deterministische Grader und das Judge-Material isoliert im Container ohne Netz,
   // Judges über den Proxy (Etappe C.1).
-  const graderRunner = deps.graderRunner?.(graderImages) ?? new DockerGraderRunner({ images: graderImages });
+  // Hülle (v0.3.5): entfernt vor jedem Graderaufruf Symlinks nach außen und Sonderdateien aus dem Arbeitsordner
+  const graderRunner = new GuardedGraderRunner(deps.graderRunner?.(graderImages) ?? new DockerGraderRunner({ images: graderImages }), { warn: err });
   const judges = suite.manifest.judges;
   const graders = Object.fromEntries(
     suite.manifest.tasks.map((t) => [t.task_id, new SuiteGrader({ runner: graderRunner, scoring: suite.manifest.scoring, ...(judges ? { judges } : {}) })]),
