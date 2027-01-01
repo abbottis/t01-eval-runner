@@ -48,9 +48,17 @@ describe("Pi-Adapter", () => {
     // Briefing aus der Suite war der Auftrag; Höchstwert je Request aus dem Kontext
     expect(toolResults(0)).toContain("Spalte umsatz");
     expect(h.fake.requests[0]!.body.max_tokens).toBe(2000);
+    // v0.4.0 (Abnahmetest 46): Limits im Rahmenprompt, Stand am Werkzeugergebnis und im Protokoll
+    const system = JSON.stringify(h.fake.requests[0]!.body.messages[0]);
+    expect(system).toContain("Modellaufrufe: höchstens 6.");
+    expect(system).toContain("je Antwort höchstens 2000.");
+    expect(system).toContain("Bearbeitungszeit: höchstens 5 Minuten.");
+    expect(toolResults(1)).toMatch(/60\.0[^"]*Rahmen: Request 1 von 6, Input 1 %, Output 0 %, Zeit 0:\d\d von 5:00/);
     expect(h.ledger.listRequests(h.experimentId).map((r) => [r.trial_id, r.status])).toEqual([["t-a2", "settled"], ["t-a2", "settled"]]);
     const run = JSON.parse(await readFile(join(dirname(workDir), "pi", "run.json"), "utf8"));
     expect(run).toMatchObject({ runtime: "pi", tool_calls: ["bash"], stop_reason: "stop" });
+    expect(run.limit_notes).toHaveLength(1);
+    expect(run.limit_notes[0]).toMatchObject({ tool_call_id: "c1", tool: "bash" });
     expect(JSON.stringify(run)).not.toContain(ctx.token);
     expect(await noTrialContainers()).toBe(true);
   });

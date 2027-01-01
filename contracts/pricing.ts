@@ -24,5 +24,8 @@ export const FxRate = z.object({
   eur_per_usd: z.number().positive(),
   source: z.string().min(1),
   retrieved_at: z.iso.datetime(),
+  // Tag, für den der Kurs gilt (v0.4.0, `--fx-date`); `retrieved_at` ist nur der Zeitpunkt der Eingabe.
+  // Der Bericht nennt den Tag und warnt, wenn der Kurs beim Lauf älter als sieben Tage war.
+  rate_date: z.iso.date().optional(),
 });
 export type FxRate = z.infer<typeof FxRate>;

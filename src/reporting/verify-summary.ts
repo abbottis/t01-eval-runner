@@ -43,6 +43,12 @@ export interface VerifyTaskRow {
   key_residual: boolean;
   /** Versuche, über die eine menschliche Prüfung entschieden hat (v0.3.2) */
   human_checked: number;
+  /** Von `aborted`: Versuche am Aufgabenlimit, Vermerk „Limit erreicht“ (ab v0.4.0) */
+  limit_reached: number;
+  /** Punkte über alle Versuche mit Endwert, auch bewertete Versuche am Limit (ab v0.4.0); null ohne Endwert */
+  score: Spread | null;
+  /** Versuche mit Endwert; unter `started` fehlen Punkte (offen, Abbruch ohne Bewertung, Infrastrukturfehler) */
+  score_known_attempts: number;
 }
 
 /** Abbruch an einer Budgetgrenze des Experiments (Proxy-Ablehnung `budget_role` oder `budget_total`) */
@@ -94,6 +100,9 @@ export function buildVerifySummary(ds: ResultDataset): VerifyTaskRow[] {
       tokens_per_success: final && allTokens !== null ? allTokens / passed : null,
       key_residual: rs.some((r) => r.cost_sources.includes("key_residual")),
       human_checked: rs.filter((r) => r.human_decided).length,
+      limit_reached: rs.filter((r) => r.limit_reached).length,
+      score: spread(started.map((r) => r.score ?? null)),
+      score_known_attempts: started.filter((r) => r.score != null).length,
     };
   });
 }
@@ -125,6 +134,12 @@ const VERIFY_COLUMNS: Array<[string, (r: VerifyTaskRow) => unknown]> = [
   ["tokens_known_attempts", (r) => r.tokens_known_attempts],
   ["budget_stops", (r) => r.budget_stops],
   ["human_checked", (r) => r.human_checked],
+  // v0.4.0
+  ["limit_reached", (r) => r.limit_reached],
+  ["score_median", (r) => r.score?.median],
+  ["score_min", (r) => r.score?.min],
+  ["score_max", (r) => r.score?.max],
+  ["score_known_attempts", (r) => r.score_known_attempts],
 ];
 
 /** Eine Zeile je Aufgabe; leere Zelle = unbekannt, nie 0. */

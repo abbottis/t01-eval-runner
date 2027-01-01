@@ -1,9 +1,9 @@
 import { ABORTED_HEAD, ABORTED_NOTE, abortedRow, abortedStatusText, type AbortedWork, LIMITS_UNKNOWN_SENTENCE } from "./aborted-grades.ts";
 import type { ChartDef } from "./charts.ts";
 import { deNumber, dePoints } from "./charts.ts";
-import { AREAS, type AreaSummary, type ResultDataset, type ResultRow, STATUS_LABELS } from "./dataset.ts";
+import { AREAS, type AreaSummary, LIMIT_REACHED_LABEL, type ResultDataset, type ResultRow, STATUS_LABELS } from "./dataset.ts";
 import { FONT_FAMILY, type LoadedFont } from "./fonts.ts";
-import { renderMarkdown, type ReportData, routeText, sharedLedgerSentence, type TokenizerManifest } from "./report.ts";
+import { renderMarkdown, type ReportData, routeText, type RunManifest, sharedLedgerSentence, type TokenizerManifest } from "./report.ts";
 import type { ReviewList } from "./review.ts";
 import type { Spread, VerifyTaskRow } from "./verify-summary.ts";
 
@@ -83,7 +83,7 @@ export function tableRow(r: ResultRow, aborted?: AbortedWork): string[] {
   const workText = work ? abortedStatusText(work) : null;
   return [
     rowLabel(r),
-    r.status_label + (r.human_decided ? ` (menschliche Prüfung; automatisch: ${STATUS_LABELS[r.status_automatic]}${r.reason ? `, ${r.reason}` : ""})` : r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : "") + (r.output_over_limit > 0 ? `; ${outputOverLimitNote(r.output_over_limit)}` : "") + (workText ? `; ${workText}` : ""),
+    r.status_label + (r.human_decided ? ` (menschliche Prüfung; automatisch: ${STATUS_LABELS[r.status_automatic]}${r.reason ? `, ${r.reason}` : ""})` : r.reason && r.status !== "passed" ? ` (${r.reason}${r.limit_detail ? `: ${r.limit_detail}` : ""})` : "") + (r.reasoning_exhausted > 0 ? `; ${reasoningExhaustedNote(r.reasoning_exhausted)}` : "") + (r.output_over_limit > 0 ? `; ${outputOverLimitNote(r.output_over_limit)}` : "") + (workText ? `; ${workText}` : "") + limitNotes(r),
     r.review_status ? (REVIEW_LABELS[r.review_status] ?? r.review_status) + (r.human_score !== null ? `: ${dePoints(r.human_score)}, ${r.human_pass ? "bestanden" : "nicht bestanden"}${r.human_decided ? "" : ` (zählt nicht: ${r.status_label})`}` : "") : "–",
     scoreCell(r),
     judgeCell(r, 0),
@@ -93,6 +93,69 @@ export function tableRow(r: ResultRow, aborted?: AbortedWork): string[] {
     r.trial_id === null ? "nicht ausgeführt" : minutes(r.elapsed_seconds),
     r.trial_id === null ? "–" : r.open_requests > 0 ? "offen" : eur(r.cost_eur),
     r.cost_sources.join(", ") || "–",
+  ];
+}
+
+/** Vermerke ab v0.4.0: Bewertung am Limit, Antworten am Höchstwert je Antwort, Funde des Arbeitsordner-Schutzes */
+function limitNotes(r: ResultRow): string {
+  const parts = [
+    ...(r.limit_reached && r.evaluated ? [LIMIT_GRADED_NOTE] : []),
+    ...(r.responses_at_cap > 0 ? [atCapNote(r.responses_at_cap, r.responses_without_content)] : []),
+    ...((r.guard_removed ?? 0) + (r.guard_left ?? 0) > 0 ? [`Schutz der Prüfung: ${guardCount(r.guard_removed ?? 0, r.guard_left ?? 0)}`] : []),
+  ];
+  return parts.map((p) => `; ${p}`).join("");
+}
+export const LIMIT_GRADED_NOTE = "Arbeitsstand bewertet, zählt nicht als bestanden";
+
+export function atCapNote(atCap: number, withoutContent: number): string {
+  return `${atCap === 1 ? "1 Antwort" : `${atCap} Antworten`} am Höchstwert je Antwort${withoutContent > 0 ? `, davon ${withoutContent} ohne Text und ohne Werkzeugaufruf` : ""}`;
+}
+
+const guardCount = (removed: number, left: number) =>
+  `${removed === 1 ? "1 Eintrag" : `${removed} Einträge`} aus dem Arbeitsordner entfernt${left > 0 ? `, ${left} nicht entfernbar` : ""}`;
+
+/** Funde des Arbeitsordner-Schutzes über mehrere Versuche (Konzept 6.4) */
+export function guardText(rows: ResultRow[]): string {
+  const removed = rows.reduce((a, r) => a + (r.guard_removed ?? 0), 0);
+  const left = rows.reduce((a, r) => a + (r.guard_left ?? 0), 0);
+  return `${guardCount(removed, left)} (${rows.map((r) => r.trial_id).join(", ")})`;
+}
+
+/** Ab diesem Alter des Kurses beim Lauf warnt der Bericht (Tage). */
+export const FX_MAX_AGE_DAYS = 7;
+
+/** Alter des Kurses beim Lauf in ganzen Tagen; null ohne Kursdatum (`--fx-date`, ab v0.4.0) */
+export function fxAgeDays(m: Pick<RunManifest, "fx" | "generated_at">): number | null {
+  if (!m.fx.rate_date) return null;
+  return Math.floor((Date.parse(m.generated_at.slice(0, 10)) - Date.parse(m.fx.rate_date)) / 86_400_000);
+}
+
+/** Methodikzeilen ab v0.4.0 (Konzept 7.2, 6.3, 6.4); fehlen bei Läufen bis v0.3.5, für die sie nicht zutreffen */
+function limitMethodItems(d: DocumentInput): MethodItem[] {
+  const m = d.report.manifest;
+  if (!m.trial_limits) return [];
+  const rows = d.dataset.rows;
+  const reached = rows.filter((r) => r.limit_reached);
+  const atCap = rows.reduce((a, r) => a + r.responses_at_cap, 0);
+  const empty = rows.reduce((a, r) => a + r.responses_without_content, 0);
+  const guarded = rows.filter((r) => (r.guard_removed ?? 0) + (r.guard_left ?? 0) > 0);
+  const exec = m.execution_tasks ?? [];
+  return [
+    {
+      label: "Aufgabenlimits",
+      value:
+        "Bei den Pi-Aufgaben nennt der Rahmenprompt Modellaufrufe, Input- und Outputtokens, den Höchstwert je Antwort und die Bearbeitungszeit, beim Workflowbau zusätzlich Bauzeit und Zahl der Validierungen; der aktuelle Stand steht am Ende jedes Werkzeugergebnisses. Im festen n8n-Ablauf legt die Suite Zahl und Prompts der Stufen fest. " +
+        `Ein Versuch am Aufgabenlimit wird vollständig bewertet und zählt nicht als bestanden („${LIMIT_REACHED_LABEL}“): ${reached.length ? `${reached.length} Versuch(e) (${reached.map((r) => r.trial_id).join(", ")})` : "kein Versuch"}. ` +
+        "Ohne Bewertung bleiben ein überschrittener Outputrahmen und ein Stopp an Budget oder Laufzeit des Experiments.",
+    },
+    { label: "Antworten am Höchstwert", value: atCap ? `${atCapNote(atCap, empty)} (${[...new Set(rows.filter((r) => r.responses_at_cap > 0).map((r) => r.task_id))].join(", ")})` : "keine Kandidatenantwort endete am Höchstwert je Antwort" },
+    {
+      label: "Schutz der Prüfung",
+      value:
+        `Vor jedem Prüfer und jedem Ausführungsschritt werden Verweise, die aus dem Arbeitsordner hinausführen, und Sonderdateien entfernt: ${guarded.length ? guardText(guarded) : "keine Funde"}. ` +
+        (exec.length ? `Code des Kandidaten lief zur Bewertung in einem eigenen Container ohne Netz und ohne Sollwerte (${exec.join(", ")}).` : "Keine Aufgabe dieses Laufs verlangt einen Ausführungsschritt für Code des Kandidaten."),
+    },
+    { label: "Temperatur", value: "vom Runner nicht gesetzt: Pi-Aufgaben laufen mit dem Standard der Route; setzt der n8n-Ablauf der Suite eine Temperatur, wird sie unverändert weitergereicht" },
   ];
 }
 
@@ -158,7 +221,7 @@ function areaSentence(a: AreaSummary): string {
     `${a.passed} bestanden`,
     `${a.failed} nicht bestanden`,
     `${a.pending_review} vorläufig (Bestehensentscheidung offen)`,
-    `${a.aborted} abgebrochen`,
+    ...(a.limit_reached > 0 ? [`${a.limit_reached} ${LIMIT_REACHED_LABEL} (nicht bestanden)`, `${a.aborted - a.limit_reached} abgebrochen`] : [`${a.aborted} abgebrochen`]),
     `${a.infra_error} Infrastrukturfehler`,
     `${a.not_run} nicht ausgeführt`,
   ];
@@ -194,11 +257,12 @@ function methodItems(d: DocumentInput): MethodItem[] {
     { label: "Reasoning-Deckel", value: reasoningCapText(m.reasoning_cap?.control) },
     { label: "Inputschätzung", value: inputEstimateText(m.tokenizer) },
     { label: "Outputgrenze max_tokens", value: outputLimitText(d.dataset.rows.reduce((a, r) => a + r.output_over_limit, 0), m.output_reserve_tokens) },
+    ...limitMethodItems(d),
     { label: "Bewertung", value: `technische Kriterien deterministisch; semantische Kriterien: ${judges}. Der Mittelwert ist ein Rubrikwert, keine statistisch bestätigte Wahrheit.` },
     { label: "Trials", value: `geplant ${d.coverage.planned}, gestartet ${d.coverage.started}, abgeschlossen bewertet ${d.coverage.completed}, bestanden ${d.coverage.passed}, offene Bestehensurteile ${open}` },
     { label: "Abbruch", value: d.stopReason ?? "kein globaler Abbruch" },
     ...(d.aborted ? [{ label: "Trialgrenzen und Abbrüche", value: abortedMethodText(d.aborted) }] : []),
-    { label: "Preise", value: `${m.price.input} / ${m.price.output} USD ${m.price.unit === "per_token" ? "pro Token" : "pro Million Token"} (Quelle: ${m.price.source}, ${m.price.retrieved_at}); Kurs 1 USD = ${rate(m.fx.eur_per_usd)} EUR (${m.fx.source}); Fehlläufe zählen zu den Kosten${openCost ? "; Abrechnung teilweise offen, Kosten vorläufig" : ""}` },
+    { label: "Preise", value: `${m.price.input} / ${m.price.output} USD ${m.price.unit === "per_token" ? "pro Token" : "pro Million Token"} (Quelle: ${m.price.source}, ${m.price.retrieved_at}); Kurs 1 USD = ${rate(m.fx.eur_per_usd)} EUR (${m.fx.source}${m.fx.rate_date ? `, Kurs vom ${m.fx.rate_date}` : ""}); Fehlläufe zählen zu den Kosten${openCost ? "; Abrechnung teilweise offen, Kosten vorläufig" : ""}` },
     { label: "Anbieterangaben", value: "Verarbeitungsregion, Datenaufbewahrung und Trainingsnutzung der Route sind nicht im Laufdatensatz erfasst und werden redaktionell mit Abrufdatum ergänzt." },
   ];
 }
@@ -232,15 +296,16 @@ function spreadText(s: Spread | null, fmt: (v: number) => string): string {
   return s.n === 1 ? fmt(s.median) : `${fmt(s.median)} (${fmt(s.min)} bis ${fmt(s.max)})`;
 }
 
-export const VERIFY_HEAD = ["Aufgabe", "bestanden", "Versuche", "Dauer Median (Spanne)", "Kosten Median (Spanne)", "Tokens Median (Spanne)", "Kosten je Erfolg", "Tokens je Erfolg"];
+export const VERIFY_HEAD = ["Aufgabe", "bestanden", "Versuche", "Punkte Median (Spanne)", "Dauer Median (Spanne)", "Kosten Median (Spanne)", "Tokens Median (Spanne)", "Kosten je Erfolg", "Tokens je Erfolg"];
 
 export function verifyRow(r: VerifyTaskRow): string[] {
   const perSuccess = (v: number | null, fmt: (x: number) => string) =>
     r.pending_review > 0 ? "offen (Urteil ausstehend)" : r.passed === 0 ? "kein Erfolg" : v === null ? "unbekannt" : `${fmt(v)}${r.passed === 1 ? " (ein Erfolg, kein Medianvergleich)" : ""}`;
   return [
     `${r.task_id} · ${r.title}`,
-    `${r.passed} von ${r.attempts}${r.pending_review ? `, ${r.pending_review} offen` : ""}`,
+    `${r.passed} von ${r.attempts}${r.pending_review ? `, ${r.pending_review} offen` : ""}${r.limit_reached ? `, ${r.limit_reached} am Limit` : ""}`,
     r.statuses.map((s, i) => `${i + 1}: ${s}`).join(", "),
+    r.score === null ? "–" : spreadText(r.score, (v) => dePoints(v)) + (r.score_known_attempts < r.started ? ` (${r.score_known_attempts} von ${r.started} Versuchen mit Endwert)` : ""),
     spreadText(r.elapsed_seconds, (v) => minutes(v)),
     (r.cost_settled_attempts < r.started ? `vorläufig: ${r.cost_settled_attempts} von ${r.started} Versuchen abgerechnet` : spreadText(r.cost_eur, (v) => eur(v))) + (r.key_residual ? " (teils Key-Restverbrauch)" : ""),
     r.tokens_known_attempts < r.started ? `unbekannt: ${r.tokens_known_attempts} von ${r.started} Versuchen bekannt` : spreadText(r.tokens, (v) => deNumber(v, 0)),
@@ -250,7 +315,7 @@ export function verifyRow(r: VerifyTaskRow): string[] {
 }
 
 const VERIFY_NOTE =
-  "Median und Spanne über alle gestarteten Versuche; abgebrochene Versuche zählen bei Zeit und Kosten mit. Kosten und Tokens je Erfolg teilen den Aufwand aller Versuche durch die Erfolge. Keine P95 und keine Zuverlässigkeitsaussage aus drei Versuchen. Sind Kosten oder Tokens eines Versuchs offen, steht kein Median. „abgebrochen (Budget)“: Der Trial endete an der Budgetgrenze des Experiments; das sagt nichts über das Modell.";
+  "Median und Spanne über alle gestarteten Versuche; abgebrochene Versuche zählen bei Zeit und Kosten mit. Kosten und Tokens je Erfolg teilen den Aufwand aller Versuche durch die Erfolge. Keine P95 und keine Zuverlässigkeitsaussage aus drei Versuchen. Sind Kosten oder Tokens eines Versuchs offen, steht kein Median. „abgebrochen (Budget)“: Der Trial endete an der Budgetgrenze des Experiments; das sagt nichts über das Modell. Punkte: Median und Spanne über die Versuche mit Endwert; dazu gehören bewertete Versuche am Aufgabenlimit („Limit erreicht“), die nicht als bestanden zählen.";
 
 function budgetRows(r: ReportData): string[][] {
   const b = r.budget;

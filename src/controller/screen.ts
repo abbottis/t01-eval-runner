@@ -8,7 +8,10 @@ import { checkGenerations, type GenerationCheckResult } from "../accounting/gene
 import { reconcileWithBackoff } from "../accounting/reconcile.ts";
 import { judgeWorstCaseUsd, planScreen, type ScreenPlan } from "../budget/preflight.ts";
 import type { JudgedScore } from "../grading/aggregate.ts";
+import { guardSummary } from "../grading/artifact-guard.ts";
+import { tasksNeedingExecution } from "../grading/suite-grader.ts";
 import { type JudgePanel, type JudgeVoteResult, MAX_JUDGE_ATTEMPTS } from "../grading/judge.ts";
+import type { TrialLimitStatus } from "../pi/limit-notice.ts";
 import { piMaxTokensPerRequest } from "../pi/trial-session.ts";
 import { PROVISIONAL_TOKENIZER_FACTOR, type ResolvedProfile } from "../profile/load.ts";
 import { DEFAULT_REASONING_SHARE } from "../proxy/params.ts";
@@ -20,6 +23,7 @@ import { buildReviewList, loadHumanReviews } from "../reporting/review.ts";
 import type { ResolvedGraderImage } from "../sandbox/grader-images.ts";
 import { backupStamp } from "../util/backup-stamp.ts";
 import { ProxyJudgePanel } from "./judge-panel.ts";
+import { isEvaluated, isTaskLimit, isTimeLimit } from "./limit-stop.ts";
 import { compareConditions, forecastContinuation, orphanRecord, profileSha256, type RunInfo, activeMs, screenBlockers, VERIFY_ROUNDS, verifyTrialId } from "./verify.ts";
 import type { LoadedSuite } from "../suite/load.ts";
 import type { ReasoningRoute } from "../provider/openrouter-models.ts";
@@ -51,6 +55,16 @@ export interface TrialContext {
   signal: AbortSignal;
   /** Code des letzten kontrollierten Proxy-Stopps (403) dieses Trials, sonst null; für Clients ohne Fehlerkörper (n8n). */
   lastProxyStop(): string | null;
+  /**
+   * Laufender Stand gegen die Grenzen des Versuchs aus dem Kostenbuch (v0.4.0, Konzept 7.2); Pi-Wege hängen ihn an
+   * jedes Werkzeugergebnis. null, wenn der Trial nicht im Kostenbuch steht.
+   */
+  limitStatus?(): TrialLimitStatus | null;
+  /**
+   * Merkmale der letzten Modellantwort dieses Trials aus dem Kostenbuch (v0.4.0): Stufe, Antwortende, Inhalt.
+   * Der n8n-Adapter leitet daraus ab, ob der Ablauf an einer Stufe ohne Inhalt endete (Konzept 4.1 A1).
+   */
+  lastResponse?(): { stage_id: string | null; finish_reason: string | null; has_content: boolean | null; has_tool_call: boolean | null; settled: boolean } | null;
   /** Diagnosewerte für den Ergebnisdatensatz (z. B. freigegebene Werkzeuge); unabhängig vom Ausgang des Trials. */
   reportDiagnostics?(d: TrialDiagnostics): void;
 }
@@ -64,10 +78,18 @@ export interface TrialDiagnostics {
   validator_imports?: number;
   /** A7: Kurzfassung der Ausführungsphase (Einzelheiten in _execution/run.json) */
   execution?: { cases: number; done: number; import: string; webhook_registered: boolean; run_ms: number };
+  /** A1 (v0.4.0): Stufe, an der der Ablauf ohne verwertbaren Inhalt endete; `length` = am Höchstwert je Antwort, `empty` = leere Antwort */
+  stage_stop?: { stage_id: string | null; cause: "length" | "empty" };
+  /** Funde des Arbeitsordner-Schutzes vor der Bewertung (v0.4.0, Konzept 6.4): Anzahl entfernter und verbliebener Einträge */
+  guard?: { removed: number; left: number };
+  /** Der Versuch endete an einem Aufgabenlimit und fällt unter die Regel „Limit erreicht“ (v0.4.0, Konzept 6.3) */
+  limit_reached?: true;
 }
 
+
 export type AdapterOutcome =
-  | { kind: "completed" }
+  // note: Vermerk des Adapters, der vor der Begründung der Bewertung steht (v0.4.0, z. B. A1 „Stufe ohne Inhalt“ bei leerer Antwort)
+  | { kind: "completed"; note?: string }
   // Der Adapter hat eine Ablehnung des Proxys wegen einer Trialgrenze gesehen
   | { kind: "limit_stopped"; reason: string }
   | { kind: "infra_error"; reason: string };
@@ -112,6 +134,10 @@ export interface Grader {
   grade(input: { task: TaskEntry; suiteDir: string; workDir: string; deadlineMs?: number; trialId?: string; judges?: JudgePanel }): Promise<GradeResult>;
 }
 
+/**
+ * Ergebnis eines Versuchs. Ab v0.4.0 trägt auch ein Versuch mit `limit_stopped` eine Bewertung (`grade`), wenn er an
+ * einem Aufgabenlimit endete (Konzept 6.3): Der Status bleibt „Limit erreicht“, die Punkte stehen daneben.
+ */
 export interface TrialRecord {
   task_id: string;
   /** Titel und Berichtsbereich aus dem Manifest (Konzept 11.1), damit eine Neuauswertung ohne Suite auskommt; fehlt in Läufen vor C.5 */
@@ -363,7 +389,8 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
           rec.reason = stopReason;
           continue;
         }
-        await runTrial(task, rec, trialId ?? `${runId}-${task.task_id}`, proxy, proxyUrl, Math.min(t0 + task.limits.max_minutes * 60_000, experimentDeadline), thinking, judgePanel);
+        const taskDeadline = t0 + task.limits.max_minutes * 60_000;
+        await runTrial(task, rec, trialId ?? `${runId}-${task.task_id}`, proxy, proxyUrl, Math.min(taskDeadline, experimentDeadline), thinking, judgePanel, experimentDeadline < taskDeadline);
         if (verifyInfo && rec.trial_id) verifyInfo.executed_trial_ids.push(rec.trial_id);
       }
       // Stopp im letzten Trial: Grund trotzdem im Ergebnis nennen
@@ -398,7 +425,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     ledger.close();
   }
 
-  async function runTrial(task: TaskEntry, rec: TrialRecord, trialId: string, proxy: ModelProxy, proxyUrl: string, deadlineMs: number, thinking: TrialContext["thinking"], judges: JudgePanel | undefined): Promise<void> {
+  async function runTrial(task: TaskEntry, rec: TrialRecord, trialId: string, proxy: ModelProxy, proxyUrl: string, deadlineMs: number, thinking: TrialContext["thinking"], judges: JudgePanel | undefined, cutByExperiment = false): Promise<void> {
     const workDir = join(outDir, "trials", trialId, "work");
     await mkdir(workDir, { recursive: true });
     ledger.registerTrial({
@@ -438,6 +465,18 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         thinking,
         signal: abort.signal,
         lastProxyStop: () => proxy.lastStop(trialId),
+        limitStatus: () => {
+          const s = ledger.trialLimitState(trialId);
+          if (!s) return null;
+          // Maßgeblich ist die verbleibende Zeit bis zur Frist im Kostenbuch; verstrichen = verfügbar − verbleibend
+          const total = cutByExperiment ? s.deadline_ms - t0 : task.limits.max_minutes * 60_000;
+          return { requests: s.requests, input_tokens: s.input_tokens, output_tokens: s.output_tokens, time: { elapsed_ms: total - (s.deadline_ms - now()), total_ms: total } };
+        },
+        lastResponse: () => {
+          const r = ledger.lastResponse(trialId);
+          const bit = (v: number | null) => (v === null ? null : v === 1);
+          return r ? { stage_id: r.stage_id, finish_reason: r.finish_reason, has_content: bit(r.response_has_content), has_tool_call: bit(r.response_has_tool_call), settled: r.status === "settled" } : null;
+        },
         reportDiagnostics: (d) => {
           rec.diagnostics = { ...rec.diagnostics, ...d };
         },
@@ -464,27 +503,47 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
     const overrun = exp.halted_kind === "provider" ? null : ledger.trialOutputOverrun(trialId);
     if (overrun) outcome = { kind: "limit_stopped", reason: `${OUTPUT_OVERRUN_REASON}: Output ${overrun.used} von ${overrun.max} Token im Trial` };
 
-    if (outcome.kind !== "completed") {
+    // v0.4.0 (Konzept 6.3, 9; Abnahmetest 47): Ein Versuch am Aufgabenlimit wird vollständig bewertet, bleibt aber
+    // „Limit erreicht“. Ohne Bewertung bleiben Outputrahmenbruch, Budget- und Experimentstopp, ein Ende an der Frist
+    // des Experiments statt der Aufgabe und Infrastrukturfehler.
+    const limitReason =
+      outcome.kind === "limit_stopped" && isTaskLimit(outcome.reason) && !(cutByExperiment && isTimeLimit(outcome.reason)) ? outcome.reason : null;
+    if (outcome.kind !== "completed" && limitReason === null) {
       rec.status = outcome.kind;
-      rec.reason = outcome.reason;
+      rec.reason = outcome.kind === "limit_stopped" && cutByExperiment && isTimeLimit(outcome.reason) ? `${outcome.reason} (Frist des Experiments, nicht der Aufgabe)` : outcome.reason;
       return;
     }
+    if (limitReason) rec.diagnostics = { ...rec.diagnostics, limit_reached: true };
+    const note = outcome.kind === "completed" ? (outcome.note ?? null) : null;
     // Ein erfolgreicher Prozess-Exit ist noch kein Bestehen (Konzept 2.1): Bewertung am Endzustand
     const grader = opts.graders?.[task.task_id];
     if (!grader) {
-      rec.status = "pending_review";
-      rec.reason = "kein Grader für diese Aufgabe";
+      rec.status = limitReason ? "limit_stopped" : "pending_review";
+      rec.reason = limitReason ?? "kein Grader für diese Aufgabe";
       return;
     }
     try {
       rec.grade = await grader.grade({ task, suiteDir: opts.suiteDir, workDir, deadlineMs: globalDeadline, trialId, ...(judges ? { judges } : {}) });
-      rec.status = rec.grade.pass === null ? "pending_review" : rec.grade.pass ? "passed" : "failed";
-      rec.reason = rec.grade.detail ?? null;
+      if (limitReason) {
+        // Status und Grund bleiben der Limitabbruch; Punkte und kritische Fehler stehen in `grade` daneben
+        rec.status = "limit_stopped";
+        rec.reason = limitReason;
+      } else {
+        rec.status = rec.grade.pass === null ? "pending_review" : rec.grade.pass ? "passed" : "failed";
+        rec.reason = [note, rec.grade.detail].filter(Boolean).join("; ") || null;
+      }
     } catch (e) {
-      // Fehler im Grader ist kein Modellversagen: technische Ergebnisse liegen vor, Urteil offen
-      rec.status = "pending_review";
-      rec.reason = `Grader-Fehler: ${(e as Error).message}`;
+      if (limitReason) {
+        rec.status = "limit_stopped";
+        rec.reason = `${limitReason}; Arbeitsstand nicht bewertet (Grader-Fehler: ${(e as Error).message})`;
+      } else {
+        // Fehler im Grader ist kein Modellversagen: technische Ergebnisse liegen vor, Urteil offen
+        rec.status = "pending_review";
+        rec.reason = `${note ? `${note}; ` : ""}Grader-Fehler: ${(e as Error).message}`;
+      }
     }
+    const guard = await guardSummary(join(outDir, "trials", trialId, "grade"));
+    if (guard) rec.diagnostics = { ...rec.diagnostics, guard };
     // Abgelehnter Zugang während der Bewertung (Judges): Urteil unvollständig, kein Modellergebnis
     const afterGrade = ledger.getExperiment(experimentId)!;
     if (afterGrade.halted_kind === "provider") {
@@ -522,6 +581,9 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
         continuation_margin: CONTINUATION_MARGIN_TOKENS,
       },
       output_reserve_tokens: opts.profile.outputReserveTokens,
+      // v0.4.0 (Konzept 7.2, 6.3, 6.4): Limits sind den Kandidaten genannt, Versuche am Aufgabenlimit werden bewertet
+      trial_limits: { disclosed: true, graded_at_limit: true },
+      execution_tasks: tasksNeedingExecution(tasks),
       judges: pair && judgedTasks.length ? { pair_id: pair.pair_id, pair_version: pair.pair_version, judges: pair.judges.map((j) => ({ judge_id: j.judge_id, model: j.model })) } : null,
       price: opts.price!,
       fx: opts.fx!,
@@ -542,7 +604,7 @@ export async function runScreen(opts: ScreenOptions): Promise<ScreenResult> {
       coverage: {
         planned: records.length,
         started: records.filter((r) => r.trial_id !== null).length,
-        completed: records.filter((r) => ["passed", "failed", "pending_review"].includes(r.status)).length,
+        completed: records.filter(isEvaluated).length,
         passed: records.filter((r) => r.status === "passed").length,
       },
       generation_check: generationCheck,

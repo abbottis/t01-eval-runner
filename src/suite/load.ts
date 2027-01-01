@@ -1,6 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { N8nAllowlist, N8nCases, RUNNER_API_MAJOR, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
+import { N8nAllowlist, N8nCases, RUNNER_API_SUPPORTED, SuiteLock, SuiteManifest } from "../../contracts/index.ts";
 import { formatIssues } from "../util/zod-issues.ts";
 import { packageSha256, sha256File } from "./package-hash.ts";
 
@@ -58,8 +58,8 @@ export async function loadSuite(opts: LoadSuiteOptions): Promise<LoadedSuite> {
   const manifest = parsed.data;
 
   const issues: string[] = [];
-  if (manifest.runner_api !== RUNNER_API_MAJOR) {
-    issues.push(`Suite verlangt Runner-Schnittstelle ${manifest.runner_api}, dieser Runner bietet ${RUNNER_API_MAJOR}`);
+  if (!RUNNER_API_SUPPORTED.includes(manifest.runner_api)) {
+    issues.push(`Suite verlangt Runner-Schnittstelle ${manifest.runner_api}, dieser Runner bietet ${RUNNER_API_SUPPORTED.join(" und ")}`);
   }
 
   for (const task of manifest.tasks) {
@@ -73,6 +73,17 @@ export async function loadSuite(opts: LoadSuiteOptions): Promise<LoadedSuite> {
         continue;
       }
       if (actual !== ref.sha256) issues.push(`${task.task_id}: Prüfsumme weicht ab: ${ref.path}`);
+    }
+    // Ausführungsschritt (v0.4.0): Jede gelistete Datei muss als reguläre Datei im Suitepaket liegen (die
+    // Paketprüfsumme deckt sie ab). Ein Verweis könnte im Ausführungscontainer auf anderes zeigen als im Paket.
+    for (const g of task.graders) {
+      for (const path of g.execution ? [g.execution.entrypoint, ...g.execution.files] : []) {
+        try {
+          if (!(await lstat(join(dir, path))).isFile()) issues.push(`${task.task_id}: Ausführungsschritt: keine reguläre Datei: ${path}`);
+        } catch {
+          issues.push(`${task.task_id}: Ausführungsschritt: Datei fehlt: ${path}`);
+        }
+      }
     }
     // A7: Fixtureserver muss im Suitepaket liegen (Paketprüfsumme deckt ihn ab); Allowlist und Fälle müssen gültig sein
     if (build) {

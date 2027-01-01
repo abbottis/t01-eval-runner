@@ -151,8 +151,10 @@ describe("Screen: Trial über seinem Outputrahmen", () => {
     expect(report.trials[0].output_over_limit).toBe(2);
     expect(await readFile(join(res.out_dir, "requests.csv"), "utf8")).toMatch(/reserved_output_tokens,output_over_limit\n/);
     const summary = (await readFile(join(res.out_dir, "summary.csv"), "utf8")).trim().split("\n");
-    expect(summary[0]!.split(",").slice(-2)).toEqual(["output_over_limit", "status_automatic"]);
-    expect(summary[1]!.split(",").slice(-2)).toEqual(["2", "limit_stopped"]);
+    const col = (name: string) => summary[1]!.split(",")[summary[0]!.split(",").indexOf(name)];
+    expect([col("output_over_limit"), col("status_automatic")]).toEqual(["2", "limit_stopped"]);
+    // v0.4.0: Ein überschrittener Outputrahmen ist kein Aufgabenlimit; der Versuch bleibt ohne Bewertung und ohne Vermerk
+    expect([col("limit_reached"), col("evaluated")]).toEqual(["false", "false"]);
     const pub = JSON.parse(await readFile(join(res.out_dir, "publication.json"), "utf8"));
     expect(pub.warnings).toContain("Route hält max_tokens nicht ein: 2 Antworten über max_tokens (A2)");
     // v0.2.0: kein Prüfmodus mehr, die inkrementelle Schätzung ist die Regel

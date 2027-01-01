@@ -166,6 +166,19 @@ describe("Abnahmetest 1: ein Befehl startet alle sieben Aufgaben", () => {
     expect(allTasks()).toEqual([]);
   });
 
+  it("ungültiges Kursdatum: Abbruch vor jedem Request (v0.4.0, --fx-date)", async () => {
+    expect(await runEval(argv("--fx-date", "01.01.2027"), deps())).toBe(64);
+    expect(errs.join("\n")).toContain("--fx-date ein Datum der Form JJJJ-MM-TT");
+    expect(allTasks()).toEqual([]);
+    expect(fake.requests.filter((r) => r.path?.includes("chat/completions"))).toEqual([]);
+  });
+
+  it("gültiges Kursdatum steht im Manifest des Laufs", async () => {
+    expect(await runEval(argv("--fx-date", "2027-01-01", "--task", "A2"), deps())).toBe(0);
+    const runDir = JSON.parse(out.at(-1)!).out_dir;
+    expect(JSON.parse(await readFile(join(runDir, "report.json"), "utf8")).manifest.fx).toMatchObject({ eur_per_usd: 0.9, rate_date: "2027-01-01" });
+  });
+
   it("unbekannter Profilname: Abbruch vor allem anderen, mit Pfad in der Meldung", async () => {
     const code = await runEval(["--profile", "gibt-es-nicht", "--profiles-dir", profilesDir, ...argv().slice(4)], deps());
     expect(code).toBe(64);

@@ -265,8 +265,16 @@ export class ModelProxy {
     }
     const generationId = typeof json?.id === "string" ? json.id : null;
     if (upstream.ok && json) {
-      const details = json.choices?.[0]?.message?.reasoning_details;
-      this.opts.ledger.noteResponse(requestId, { reasoning_details: Array.isArray(details) && details.length > 0, provider: typeof json.provider === "string" ? json.provider : null });
+      const choice = json.choices?.[0];
+      const details = choice?.message?.reasoning_details;
+      // v0.4.0: Ende der Antwort und ob sie Inhalt trug (Konzept 7.2 „Höchstwert je Antwort“); der Inhalt selbst wird nicht gespeichert
+      this.opts.ledger.noteResponse(requestId, {
+        reasoning_details: Array.isArray(details) && details.length > 0,
+        provider: typeof json.provider === "string" ? json.provider : null,
+        finish_reason: typeof choice?.finish_reason === "string" ? choice.finish_reason : null,
+        has_content: hasText(choice?.message?.content),
+        has_tool_call: Array.isArray(choice?.message?.tool_calls) && choice.message.tool_calls.length > 0,
+      });
     }
     const raw = json?.error?.message ?? json?.error ?? text;
     const message = upstream.ok ? "" : (typeof raw === "string" ? raw : JSON.stringify(raw)).split(this.opts.upstream.apiKey).join("[schlüssel]").slice(0, ERROR_TEXT_MAX);
@@ -293,6 +301,9 @@ export class ModelProxy {
     let error: string | null = null;
     let sawDetails = false;
     let provider: string | null = null;
+    let finishReason: string | null = null;
+    let sawContent = false;
+    let sawToolCall = false;
 
     const consumeLine = (line: string) => {
       if (!line.startsWith("data:")) return; // SSE-Kommentare wie ": OPENROUTER PROCESSING"
@@ -306,8 +317,12 @@ export class ModelProxy {
         if (typeof chunk.id === "string") generationId ??= chunk.id;
         if (chunk.usage) lastUsage = chunk.usage;
         if (typeof chunk.provider === "string") provider ??= chunk.provider;
-        const details = chunk.choices?.[0]?.delta?.reasoning_details;
+        const choice = chunk.choices?.[0];
+        const details = choice?.delta?.reasoning_details;
         if (Array.isArray(details) && details.length > 0) sawDetails = true;
+        if (typeof choice?.finish_reason === "string") finishReason = choice.finish_reason;
+        if (hasText(choice?.delta?.content)) sawContent = true;
+        if (Array.isArray(choice?.delta?.tool_calls) && choice.delta.tool_calls.length > 0) sawToolCall = true;
         if (chunk.error) error = `Streamfehler: ${JSON.stringify(chunk.error)}`;
       } catch {
         /* unvollständige oder fremde Zeile: weiterleiten, nicht auswerten */
@@ -330,7 +345,7 @@ export class ModelProxy {
     }
     res.end();
     if (!sawDone && !error) error = "Stream ohne Abschluss beendet";
-    if (upstream.ok) this.opts.ledger.noteResponse(requestId, { reasoning_details: sawDetails, provider });
+    if (upstream.ok) this.opts.ledger.noteResponse(requestId, { reasoning_details: sawDetails, provider, finish_reason: finishReason, has_content: sawContent, has_tool_call: sawToolCall });
     this.book(requestId, generationId, lastUsage, lastUsage ? null : error, price);
   }
 
@@ -366,6 +381,16 @@ export function reasoningHistory(body: Record<string, unknown>): { assistant: nu
   const messages = Array.isArray(body.messages) ? (body.messages as Array<Record<string, unknown>>) : [];
   const assistant = messages.filter((m) => m && m.role === "assistant");
   return { assistant: assistant.length, with_reasoning_details: assistant.filter((m) => Array.isArray(m.reasoning_details) && m.reasoning_details.length > 0).length };
+}
+
+/**
+ * Text außer Leerraum? `content` ist bei OpenAI-kompatiblen Antworten eine Zeichenkette oder eine Liste von Teilen
+ * (`{type: "text", text}`); null, leer oder nur Leerraum gilt als kein Inhalt (v0.4.0).
+ */
+export function hasText(content: unknown): boolean {
+  if (typeof content === "string") return content.trim().length > 0;
+  if (Array.isArray(content)) return content.some((p) => p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string" && (p as { text: string }).text.trim().length > 0);
+  return false;
 }
 
 /** Höchstlänge des Fehlertexts im Kostenbuch (Schlüssel vorher geschwärzt). */

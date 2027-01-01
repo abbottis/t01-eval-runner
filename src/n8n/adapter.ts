@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { performance } from "node:perf_hooks";
+import { EMPTY_STAGE_REASON } from "../controller/limit-stop.ts";
 import type { AdapterOutcome, TaskAdapter, TrialContext } from "../controller/screen.ts";
 import { docker } from "../sandbox/docker.ts";
 import { N8N_IMAGE } from "../sandbox/images.ts";
@@ -135,6 +136,18 @@ export class N8nAdapter implements TaskAdapter {
       const stop = ctx.lastProxyStop();
       if (stop) return { kind: "limit_stopped", reason: stop };
       if (res.status === 500 && (res.body ?? "").includes("Error in workflow")) {
+        // v0.4.0 (Konzept 4.1 A1 „Stufe ohne Inhalt“, Abnahmetest 51): Der Workflow der Suite bricht ab, wenn eine
+        // Stufe am Höchstwert je Antwort endet oder leer bleibt. n8n nennt den Grund nicht; er steht im Kostenbuch
+        // beim letzten Request des Trials (Stufe aus dem Header x-t01-stage-id, Antwortende, Inhalt).
+        const stage = stageStop(ctx.lastResponse?.() ?? null);
+        if (stage) {
+          log.stage_stop = stage;
+          ctx.reportDiagnostics?.({ stage_stop: { stage_id: stage.stage_id, cause: stage.cause } });
+          // Ende am Höchstwert ist ein Aufgabenlimit: bewertet, bleibt „Limit erreicht“ (Konzept 6.3)
+          if (stage.cause === "length") return { kind: "limit_stopped", reason: stage.text };
+          // Leere Antwort ist kein Limit: reguläre Bewertung am Endzustand, der Grund steht davor
+          return { kind: "completed", note: stage.text };
+        }
         // Sonstiger Fehler im Workflow (z. B. unbrauchbare Modellantwort): Bewertung am Endzustand durch den Grader
         return { kind: "completed" };
       }
@@ -152,6 +165,23 @@ export class N8nAdapter implements TaskAdapter {
     const r = await docker(["exec", ...(input !== undefined ? ["-i"] : []), sb.workName, ...cmd], input !== undefined ? { input } : {});
     if (r.code !== 0) throw new Error(`n8n ${label} fehlgeschlagen (${r.code}): ${redact(r.stderr.trim() || r.stdout.toString("utf8").trim()).slice(0, 500)}`);
   }
+}
+
+/**
+ * Endete der Ablauf an einer Stufe ohne verwertbaren Inhalt? Maßgeblich ist die letzte Modellantwort des Trials:
+ * `finish_reason` „length“ (am Höchstwert je Antwort, auch mit Teiltext) oder eine abgerechnete Antwort ohne Text und
+ * ohne Werkzeugaufruf. Andere Workflowfehler ergeben null.
+ */
+export function stageStop(last: ReturnType<NonNullable<TrialContext["lastResponse"]>>): { stage_id: string | null; cause: "length" | "empty"; text: string } | null {
+  if (!last) return null;
+  const stage = last.stage_id ?? "unbekannt";
+  if (last.finish_reason === "length") {
+    return { stage_id: last.stage_id, cause: "length", text: `${EMPTY_STAGE_REASON}: Stufe ${stage} endete am Höchstwert je Antwort` };
+  }
+  if (last.settled && last.has_content === false && last.has_tool_call !== true) {
+    return { stage_id: last.stage_id, cause: "empty", text: `${EMPTY_STAGE_REASON}: Stufe ${stage} lieferte eine leere Antwort` };
+  }
+  return null;
 }
 
 /**

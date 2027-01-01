@@ -126,7 +126,7 @@ function safeJson(s: string): unknown {
   }
 }
 
-/** Images, die die gewählten Aufgaben brauchen (deterministische und Judge-Grader). */
-export function graderImageKinds(tasks: Array<{ graders: Array<{ image?: GraderImageKind | undefined }> }>): GraderImageKind[] {
-  return [...new Set(tasks.flatMap((t) => t.graders.map((g) => g.image ?? "node")))];
+/** Images, die die gewählten Aufgaben brauchen (deterministische und Judge-Grader, ab v0.4.0 auch Ausführungsschritte). */
+export function graderImageKinds(tasks: Array<{ graders: Array<{ image?: GraderImageKind | undefined; execution?: { image?: GraderImageKind | undefined } | undefined }> }>): GraderImageKind[] {
+  return [...new Set(tasks.flatMap((t) => t.graders.flatMap((g) => [g.image ?? "node", ...(g.execution ? [g.execution.image ?? g.image ?? "node"] : [])])))];
 }

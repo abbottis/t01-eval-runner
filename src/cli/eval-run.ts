@@ -6,7 +6,7 @@ import { type Runtime, runScreen, type ScreenOptions, type TaskAdapter } from ".
 import { GuardedGraderRunner } from "../grading/artifact-guard.ts";
 import { DockerGraderRunner } from "../grading/docker-runner.ts";
 import { GraderImageMissing, graderImageKinds, resolveGraderImages, type ResolvedGraderImage } from "../sandbox/grader-images.ts";
-import { type GraderRunner, SuiteGrader } from "../grading/suite-grader.ts";
+import { type GraderRunner, SuiteGrader, tasksNeedingExecution } from "../grading/suite-grader.ts";
 import { N8nAdapter } from "../n8n/adapter.ts";
 import { DockerN8nExecution } from "../n8n/execution.ts";
 import { PiN8nAdapter } from "../n8n/pi-n8n-adapter.ts";
@@ -91,6 +91,8 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
       "key-file": { type: "string" },
       "fx-eur-per-usd": { type: "string" },
       "fx-source": { type: "string" },
+      // Tag, für den der Kurs gilt (JJJJ-MM-TT, v0.4.0); der Bericht nennt ihn und warnt bei einem alten Kurs
+      "fx-date": { type: "string" },
       out: { type: "string", default: "runs" },
       preset: { type: "string" },
       experiment: { type: "string" },
@@ -104,7 +106,7 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
     return 64;
   }
   if (!values.profile || !values.suite || (!values.lock && !values.dev) || (!isVerify && (!values["fx-eur-per-usd"] || !values["fx-source"])) || (isVerify && !values.experiment)) {
-    err("Aufruf: eval --profile <name|pfad> [--profiles-dir <pfad>] --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text> [--task A2 ...] [--key-file <pfad>] [--out runs]\n       eval --profile <name|pfad> --preset verify --experiment <id> --suite <pfad> (--lock <pfad> | --dev) [--key-file <pfad>] [--out runs]");
+    err("Aufruf: eval --profile <name|pfad> [--profiles-dir <pfad>] --suite <pfad> (--lock <pfad> | --dev) --fx-eur-per-usd <kurs> --fx-source <text> [--fx-date JJJJ-MM-TT] [--task A2 ...] [--key-file <pfad>] [--out runs]\n       eval --profile <name|pfad> --preset verify --experiment <id> --suite <pfad> (--lock <pfad> | --dev) [--key-file <pfad>] [--out runs]");
     return 64;
   }
   if (isVerify && values.task) {
@@ -155,14 +157,21 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
         err(`Kurs ${values["fx-eur-per-usd"]} weicht vom gespeicherten Kurs ${exp.eur_per_usd} des Experiments ab; Verify nutzt den gespeicherten Kurs`);
         return 64;
       }
-      fx = FxRate.parse({ eur_per_usd: exp.eur_per_usd, source: exp.fx_source, retrieved_at: new Date().toISOString() });
+      // Der Tag des Kurses steht nicht im Kostenbuch; er kommt aus dem Manifest des Screens
+      const rateDate = verify.screen.manifest?.fx.rate_date;
+      fx = FxRate.parse({ eur_per_usd: exp.eur_per_usd, source: exp.fx_source, retrieved_at: new Date().toISOString(), ...(rateDate ? { rate_date: rateDate } : {}) });
       const committed = ledger.listRequests(values.experiment!).reduce((s, r) => s + (r.status === "settled" ? (r.cost_nano ?? 0) : r.reserved_nano), 0);
       remainingUsd = nanoToUsd(exp.total_limit_nano - committed);
     } finally {
       ledger.close();
     }
   } else {
-    fx = FxRate.parse({ eur_per_usd: Number(values["fx-eur-per-usd"]), source: values["fx-source"], retrieved_at: new Date().toISOString() });
+    const parsedFx = FxRate.safeParse({ eur_per_usd: Number(values["fx-eur-per-usd"]), source: values["fx-source"], retrieved_at: new Date().toISOString(), ...(values["fx-date"] ? { rate_date: values["fx-date"] } : {}) });
+    if (!parsedFx.success) {
+      err(`Kursangabe ungültig: --fx-eur-per-usd muss eine positive Zahl sein, --fx-date ein Datum der Form JJJJ-MM-TT`);
+      return 64;
+    }
+    fx = parsedFx.data;
   }
 
   const baseUrl = profile.profile.provider.base_url;
@@ -221,7 +230,15 @@ export async function runEval(argv: string[], deps: EvalDeps = {}): Promise<numb
   // Je Aufgabe ein SuiteGrader: deterministische Grader und das Judge-Material isoliert im Container ohne Netz,
   // Judges über den Proxy (Etappe C.1).
   // Hülle (v0.3.5): entfernt vor jedem Graderaufruf Symlinks nach außen und Sonderdateien aus dem Arbeitsordner
-  const graderRunner = new GuardedGraderRunner(deps.graderRunner?.(graderImages) ?? new DockerGraderRunner({ images: graderImages }), { warn: err });
+  const innerRunner = deps.graderRunner?.(graderImages) ?? new DockerGraderRunner({ images: graderImages });
+  // v0.4.0 (Konzept 12.3): Verlangt eine gewählte Aufgabe einen Ausführungsschritt und der Prüferlauf kann ihn nicht,
+  // wird vor dem ersten kostenpflichtigen Aufruf gestoppt und nicht ohne Beobachtungen bewertet
+  const needExecution = tasksNeedingExecution(selected);
+  if (needExecution.length && typeof innerRunner.execute !== "function") {
+    err(`nicht gestartet: Ausführungsschritt verlangt (${needExecution.join(", ")}), aber der Prüferlauf unterstützt ihn nicht`);
+    return 3;
+  }
+  const graderRunner = new GuardedGraderRunner(innerRunner, { warn: err });
   const judges = suite.manifest.judges;
   const graders = Object.fromEntries(
     suite.manifest.tasks.map((t) => [t.task_id, new SuiteGrader({ runner: graderRunner, scoring: suite.manifest.scoring, ...(judges ? { judges } : {}) })]),
