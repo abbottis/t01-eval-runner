@@ -56,9 +56,9 @@ describe("Abnahmetest 41: Suite nur über Vertrag laden", () => {
 
   it("stoppt bei inkompatibler Runner-Schnittstelle", async () => {
     await editManifest((m) => {
-      m.runner_api = 2;
+      m.runner_api = 3;
     });
-    await expect(loadSuite({ dir, lock: await lockFor(dir) })).rejects.toThrow(/Runner-Schnittstelle 2/);
+    await expect(loadSuite({ dir, lock: await lockFor(dir) })).rejects.toThrow(/Runner-Schnittstelle 3/);
   });
 
   it("stoppt bei unbekannter Manifestversion", async () => {

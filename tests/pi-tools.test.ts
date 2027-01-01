@@ -165,6 +165,8 @@ describe("R1: freigegebene Werkzeuge im Ergebnisdatensatz", () => {
     });
     expect(res.trials[0]).toMatchObject({ status: "limit_stopped", diagnostics: { tools: ["read", "write", "edit"] } });
     const results = JSON.parse(await readFile(join(res.out_dir, "results.json"), "utf8"));
-    expect(results.trials[0].diagnostics).toEqual({ tools: ["read", "write", "edit"] });
+    // v0.4.0: Der Versuch endete an einem Aufgabenlimit; ohne Grader bleibt er ohne Bewertung
+    expect(results.trials[0].diagnostics).toEqual({ tools: ["read", "write", "edit"], limit_reached: true });
+    expect(results.trials[0].grade).toBeNull();
   });
 });

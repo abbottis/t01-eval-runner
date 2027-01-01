@@ -116,6 +116,12 @@ export async function runGradeAborted(argv: string[], deps: GradeAbortedDeps = {
   const resultsRaw = await readFile(join(dir, "results.json"));
   const result = JSON.parse(resultsRaw.toString("utf8")) as ScreenResult;
   const manifest = (JSON.parse(await readFile(join(dir, "report.json"), "utf8")) as ReportData).manifest;
+  // Ab v0.4.0 bewertet der Lauf selbst jeden Versuch am Aufgabenlimit, auch mit den Judges (Konzept 6.3). Eine
+  // zweite, nur technische Bewertung daneben wäre widersprüchlich; der Befehl gilt nur für Läufe bis v0.3.5.
+  if (gradesLimitsItself(manifest.runner_version)) {
+    err(`nicht gestartet: Lauf stammt von Runner ${manifest.runner_version}; ab v0.4.0 sind Versuche am Aufgabenlimit bereits im Lauf bewertet, Outputrahmenbruch und Budgetstopp bleiben ohne Bewertung`);
+    return 3;
+  }
 
   // Gleiche Suite wie im Lauf: Lockfile, Paketprüfsumme und Commit
   const suiteDir = resolve(values.suite);
@@ -206,4 +212,12 @@ export async function runGradeAborted(argv: string[], deps: GradeAbortedDeps = {
   log(JSON.stringify({ run_id: result.run_id, file: target, trials: trials.length, graded: count("graded"), not_graded: count("not_graded"), grader_error: count("grader_error") }));
   log(`Bericht des Laufs neu erzeugen: npm run report -- --run ${values.run}`);
   return 0;
+}
+
+/** Runnerstand ab v0.4.0: Der Lauf bewertet Versuche am Aufgabenlimit selbst. Unlesbare Versionen gelten als alt. */
+export function gradesLimitsItself(runnerVersion: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(runnerVersion);
+  if (!m) return false;
+  const [major, minor] = [Number(m[1]), Number(m[2])];
+  return major > 0 || minor >= 4;
 }

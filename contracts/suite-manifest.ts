@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RelPath, Sha256, TaskId } from "./common.ts";
+import { RelPath, RUNNER_API_EXECUTION, Sha256, TaskId } from "./common.ts";
 import { CriterionId } from "./grade.ts";
 
 /**
@@ -33,6 +33,32 @@ export const TaskLimits = z.object({
   path: ["max_output_tokens_per_request"],
 });
 
+/**
+ * Ausführungsschritt vor einem Prüfer (v0.4.0, Schnittstelle 2; Konzept 6.4 und 12.3): Muss Code des Kandidaten zur
+ * Bewertung laufen, geschieht das hier und nicht im Prüfer. Der Runner startet `entrypoint` in einem eigenen
+ * Container ohne Netz. Sichtbar sind dort nur der Arbeitsordner des Versuchs (/work, schreibgeschützt) und Kopien
+ * genau der hier gelisteten Suite-Dateien (/harness/<Pfad>, schreibgeschützt); Sollwerte, Referenzlösungen und die
+ * übrige Suite fehlen. Aufruf:
+ *   node /harness/<entrypoint> --task <task_id> --work /work --harness /harness --out /out/observations.json
+ * Der Schritt schreibt seine Beobachtungen nach /out. Der Prüfer bekommt danach zusätzlich
+ *   --observations /observations/observations.json
+ * und findet daneben `execution.json` des Runners (Exit-Code, Zeitlimit, Dauer). Endet der Schritt mit Fehler oder
+ * am Zeitlimit, läuft der Prüfer trotzdem und entscheidet anhand dieser Angaben.
+ * Die Suite prüft in ihren eigenen Tests, dass die gelisteten Dateien keine Sollwerte enthalten.
+ */
+export const GraderExecution = z
+  .object({
+    // Programm der Suite für den Ausführungscontainer; wird wie die Dateien unter `files` nach /harness kopiert
+    entrypoint: RelPath,
+    // Weitere Suite-Dateien, die der Schritt sehen darf (etwa Prüfeingaben); einzelne Dateien, keine Ordner
+    files: z.array(RelPath),
+    // Höchstlaufzeit des Schritts; der Runner kürzt sie auf die verbleibende globale Deadline
+    timeout_seconds: z.number().int().positive(),
+    // Laufzeitimage; fehlt der Wert, gilt das Image des Prüfers
+    image: z.enum(["node", "browser"]).optional(),
+  })
+  .refine((e) => new Set([e.entrypoint, ...e.files]).size === e.files.length + 1, { message: "Datei doppelt gelistet", path: ["files"] });
+
 export const GraderRef = z
   .object({
     kind: z.enum(["deterministic", "judge"]),
@@ -42,10 +68,16 @@ export const GraderRef = z
     // Laufzeitimage des Graders (C.4/R2): node = Node-22-Image wie A6 (Standard); browser = vom Runner gebautes Image
     // mit Node 22, Playwright, Chromium und axe-core (A5). Versionen stehen im Runner und im Ergebnismanifest.
     image: z.enum(["node", "browser"]).optional(),
+    // Ausführungsschritt vor diesem Prüfer (ab Schnittstelle 2); nur für deterministische Prüfer
+    execution: GraderExecution.optional(),
   })
   .refine((g) => g.kind !== "deterministic" || g.timeout_seconds !== undefined, {
     message: "deterministischer Grader braucht timeout_seconds",
     path: ["timeout_seconds"],
+  })
+  .refine((g) => g.kind === "deterministic" || g.execution === undefined, {
+    message: "execution gilt nur für deterministische Grader",
+    path: ["execution"],
   });
 
 /**
@@ -215,6 +247,10 @@ export const SuiteManifest = z
       if (t.runtime === "n8n" && t.tools) {
         ctx.addIssue({ code: "custom", message: `${t.task_id}: tools gilt nur für Pi-Wege, nicht für runtime n8n`, path: ["tasks"] });
       }
+      // Ein Runner mit Schnittstelle 1 kennt den Ausführungsschritt nicht und würde den Prüfer ohne Beobachtungen starten
+      if (t.graders.some((g) => g.execution) && m.runner_api < RUNNER_API_EXECUTION) {
+        ctx.addIssue({ code: "custom", message: `${t.task_id}: execution verlangt runner_api ${RUNNER_API_EXECUTION} oder höher`, path: ["runner_api"] });
+      }
       const hasJudge = t.graders.some((g) => g.kind === "judge");
       if (t.graders.filter((g) => g.kind === "judge").length > 1) {
         ctx.addIssue({ code: "custom", message: `${t.task_id}: höchstens ein Judge-Grader je Aufgabe (ein gebündelter Auftrag, Konzept 6.1)`, path: ["tasks"] });
@@ -240,6 +276,7 @@ export const SuiteManifest = z
 export type SuiteManifest = z.infer<typeof SuiteManifest>;
 export type TaskEntry = z.infer<typeof TaskEntry>;
 export type GraderRef = z.infer<typeof GraderRef>;
+export type GraderExecution = z.infer<typeof GraderExecution>;
 export type PiToolName = z.infer<typeof PiToolName>;
 export type N8nBuild = z.infer<typeof N8nBuild>;
 export type N8nAllowlist = z.infer<typeof N8nAllowlist>;

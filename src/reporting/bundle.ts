@@ -6,7 +6,7 @@ import { type AbortedSource, type AbortedWork, renderAbortedCsv } from "./aborte
 import { buildCharts, type ChartDef, chartTexts, renderPng, renderSvg, specJson } from "./charts.ts";
 import { checkEmbeddedFont, checkOffline, markdownImages, type OfflineCheck } from "./checks.ts";
 import { buildDataset, renderSummaryCsv, type ResultDataset, type TaskInfo } from "./dataset.ts";
-import { type DocumentInput, OUTPUT_OVER_LIMIT_WARNING, outputOverLimitNote, reasoningCapText, renderFullMarkdown, renderHtml } from "./document.ts";
+import { type DocumentInput, FX_MAX_AGE_DAYS, fxAgeDays, guardText, OUTPUT_OVER_LIMIT_WARNING, outputOverLimitNote, reasoningCapText, renderFullMarkdown, renderHtml } from "./document.ts";
 import { missingGlyphs, parseGlyphWidths } from "./font-metrics.ts";
 import { FONT_FAMILY, FONT_FILES, loadFonts } from "./fonts.ts";
 import { type ReportData, renderRejectionsCsv, renderRequestsCsv } from "./report.ts";
@@ -200,7 +200,11 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
   const m = report.manifest;
   const rows = dataset.rows;
   const pending = rows.filter((r) => r.status === "pending_review").length;
-  const completed = rows.filter((r) => ["passed", "failed", "pending_review"].includes(r.status)).length;
+  // v0.4.0: Ein bewerteter Versuch am Aufgabenlimit ist gültig ausgeführt und zählt zur Abdeckung (Konzept 9)
+  const completed = rows.filter((r) => r.evaluated).length;
+  const atCap = rows.filter((r) => r.responses_at_cap > 0);
+  const guarded = rows.filter((r) => (r.guard_removed ?? 0) + (r.guard_left ?? 0) > 0);
+  const limitReached = rows.filter((r) => r.limit_reached);
   const openCost = rows.some((r) => r.open_requests > 0) || report.budget.total.open_usd > 0;
   const exhausted = rows.filter((r) => r.reasoning_exhausted > 0);
   const overLimit = rows.filter((r) => r.output_over_limit > 0);
@@ -222,6 +226,10 @@ export async function writeRunReport(input: RunReportInput): Promise<{ files: st
     ...(m.reasoning_cap && (m.reasoning_cap.control === "effort" || m.reasoning_cap.control === "unknown") ? [`Reasoning-Deckel nicht verbindlich: ${reasoningCapText(m.reasoning_cap.control)}`] : []),
     ...(exhausted.length ? [`${exhausted.reduce((a, r) => a + r.reasoning_exhausted, 0)} Kandidatenantwort(en) bestanden nur aus Reasoning und wurden abgeschnitten (${[...new Set(exhausted.map((r) => r.task_id))].join(", ")})`] : []),
     ...(overLimit.length ? [`${OUTPUT_OVER_LIMIT_WARNING}: ${outputOverLimitNote(overLimit.reduce((a, r) => a + r.output_over_limit, 0))} (${[...new Set(overLimit.map((r) => r.task_id))].join(", ")})`] : []),
+    ...(limitReached.length ? [`${limitReached.length} Versuch(e) am Aufgabenlimit (${limitReached.map((r) => r.trial_id).join(", ")}): bewertet, zählt nicht als bestanden`] : []),
+    ...(atCap.length ? [`${atCap.reduce((a, r) => a + r.responses_at_cap, 0)} Kandidatenantwort(en) endeten am Höchstwert je Antwort, davon ${atCap.reduce((a, r) => a + r.responses_without_content, 0)} ohne Text und ohne Werkzeugaufruf (${[...new Set(atCap.map((r) => r.task_id))].join(", ")})`] : []),
+    ...(guarded.length ? [`Schutz der Prüfung: ${guardText(guarded)}`] : []),
+    ...(fxAgeDays(m) !== null && fxAgeDays(m)! > FX_MAX_AGE_DAYS ? [`Kurs vom ${m.fx.rate_date} war beim Lauf ${fxAgeDays(m)} Tage alt`] : []),
     ...(renderError ? [`Grafiken nicht erzeugt: ${renderError}`] : []),
   ];
   const files = [...written.entries()]

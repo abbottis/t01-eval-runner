@@ -1,6 +1,6 @@
-import { lstat, mkdir, readdir, readlink, realpath, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
-import type { GraderRunner, GraderRunResult, GraderRunSpec } from "./suite-grader.ts";
+import type { ExecutionRunSpec, GraderRunner, GraderRunResult, GraderRunSpec } from "./suite-grader.ts";
 
 /**
  * Schutz des Arbeitsordners vor dem Graderaufruf (v0.3.5, Befund L1 der Prüfung vom 2026-12-27).
@@ -24,8 +24,9 @@ import type { GraderRunner, GraderRunResult, GraderRunSpec } from "./suite-grade
  * Für Arbeitsordner ohne Symlinks und Sonderdateien ändert sich nichts; dort wird nichts geschrieben.
  * Entferntes steht mit Pfad und Ziel in `<outDir>/artifact-guard.json`.
  *
- * Die Hülle sitzt um den GraderRunner und nicht im SuiteGrader oder DockerGraderRunner, damit die
- * Dateien des Trialpfad-Nachweises (tests/trial-path-v020.test.ts) byte-gleich bleiben.
+ * Die Hülle sitzt um den GraderRunner und nicht im SuiteGrader oder DockerGraderRunner: In v0.3.5 blieben so die
+ * Dateien des damaligen Trialpfad-Nachweises byte-gleich. Seit v0.4.0 steht diese Datei selbst im Nachweis
+ * (tests/trial-path-v040.test.ts) und schützt auch den Ausführungsschritt (`execute`).
  */
 
 export const ARTIFACT_GUARD_FILE = "artifact-guard.json";
@@ -130,6 +131,34 @@ export async function guardArtifacts(dir: string): Promise<GuardFinding[]> {
   return findings;
 }
 
+/**
+ * Summe der Funde eines Trials aus allen `artifact-guard.json` unter `<trial>/grade/<n>/` (v0.4.0, für Ergebnis und
+ * Bericht, Konzept 6.4). null, wenn kein Protokoll existiert, also nichts gefunden wurde.
+ */
+export async function guardSummary(gradeDir: string): Promise<{ removed: number; left: number } | null> {
+  let subdirs: string[];
+  try {
+    subdirs = (await readdir(gradeDir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  } catch {
+    return null;
+  }
+  let removed = 0;
+  let left = 0;
+  let seen = false;
+  for (const d of subdirs) {
+    let findings: GuardFinding[];
+    try {
+      findings = (JSON.parse(await readFile(join(gradeDir, d, ARTIFACT_GUARD_FILE), "utf8")) as { findings?: GuardFinding[] }).findings ?? [];
+    } catch {
+      continue;
+    }
+    seen = true;
+    removed += findings.filter((f) => f.removed).length;
+    left += findings.filter((f) => !f.removed).length;
+  }
+  return seen ? { removed, left } : null;
+}
+
 export interface GuardedGraderRunnerOptions {
   /** Meldung an die Konsole, wenn etwas gefunden wurde */
   warn?: (line: string) => void;
@@ -146,6 +175,24 @@ export class GuardedGraderRunner implements GraderRunner {
   ) {}
 
   async run(spec: GraderRunSpec): Promise<GraderRunResult> {
+    await this.guard(spec.artifactsDir, spec.outDir, spec.taskId);
+    return this.inner.run(spec);
+  }
+
+  /**
+   * Ausführungsschritt (v0.4.0): derselbe Schutz davor. Das Protokoll liegt im Ordner des Schritts, nicht in /out,
+   * denn /out ist für den Kandidatencode beschreibbar. Kann der innere Prüferlauf keine Ausführungsschritte, ist das
+   * ein Fehler und kein stilles Überspringen.
+   */
+  async execute(spec: ExecutionRunSpec): Promise<GraderRunResult> {
+    if (!this.inner.execute) throw new Error("Ausführungsschritt verlangt, aber der Prüferlauf unterstützt ihn nicht");
+    await this.guard(spec.artifactsDir, spec.stepDir, spec.taskId);
+    return this.inner.execute(spec);
+  }
+
+  /** Prüft den Arbeitsordner, protokolliert Funde unter `logDir` und wirft, wenn etwas stehen blieb. */
+  private async guard(artifactsDir: string, logDir: string, taskId: string): Promise<void> {
+    const spec = { artifactsDir, outDir: logDir, taskId };
     const findings = await guardArtifacts(spec.artifactsDir);
     if (findings.length) {
       // Nur bei Funden: unauffällige Läufe behalten genau die bisherigen Dateien
@@ -163,6 +210,5 @@ export class GuardedGraderRunner implements GraderRunner {
     // Blieb etwas stehen, kann der Grader ihm weiter folgen: dann lieber kein Urteil (Graderfehler → pending_review)
     const left = findings.filter((f) => !f.removed);
     if (left.length) throw new Error(`Arbeitsordner nicht prüfbar oder nicht bereinigt (${left.map((f) => `${f.path}: ${f.error ?? f.kind}`).slice(0, 3).join("; ")}); siehe ${ARTIFACT_GUARD_FILE}`);
-    return this.inner.run(spec);
   }
 }

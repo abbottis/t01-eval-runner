@@ -93,6 +93,12 @@ describe("R3a: Bauphase mit Pi im Container", () => {
     expect(msgs).toContain("UNERREICHBAR");
     expect(msgs).toContain("Validierung 5 von 5: Import und Veröffentlichung in n8n 2.44.5: ok.");
     expect(msgs).toContain("Validierung abgelehnt: höchstens 5 Aufrufe");
+    // v0.4.0 (Abnahmetest 46): Rahmenprompt nennt Bauzeit und Validierungen, die Standzeile zählt beides mit
+    const system = JSON.stringify(h.fake.requests[0]!.body.messages[0]);
+    expect(system).toContain("davon höchstens 6 Minuten Bauzeit");
+    expect(system).toContain("Validierungen: höchstens 5 Aufrufe");
+    expect(msgs).toMatch(/Rahmen: Request 3 von 20, Input \d+ %, Output \d+ %, Bauzeit \d+:\d\d von 6:00, Validierung 3 von 5/);
+    expect(msgs).toMatch(/Rahmen: Request 4 von 20, [^"]*Validierung 5 von 5/);
     const log = (await readFile(join(dirname(workDir), "n8n", "validator.jsonl"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
     expect(log.map((e) => e.status)).toEqual(["ok", "ok", "ok", "ok", "ok", "rejected"]);
     for (const e of log.slice(0, 5)) expect(e.duration_ms).toBeGreaterThan(0);
@@ -101,13 +107,13 @@ describe("R3a: Bauphase mit Pi im Container", () => {
     expect(await noLeftovers()).toBe(true);
   }, 600_000);
 
-  it("Bauzeit überschritten: limit_stopped, keine Ausführung (Entscheidung F2)", async () => {
+  it("Bauzeit überschritten: limit_stopped, der vorhandene Stand wird trotzdem ausgeführt (v0.4.0, Konzept A7 „Abgelaufene Bauzeit“)", async () => {
     const { ctx } = await trialContext(h, { trialId: "t-a7-zeit", suiteDir: FIX, task: task({ build_minutes: 0.1 }) });
     h.fake.enqueue({ kind: "stream", id: "g1", usage: usage(500, 20), toolCalls: [call("s", "bash", { command: "sleep 60" })] }, { kind: "stream", id: "g2", usage: usage(500, 5), content: ["x"] });
     let executed = 0;
     const outcome = await new PiN8nAdapter({ catalog: async () => catalog, execution: { run: async () => (executed++, { kind: "completed" }) } }).run(ctx);
     expect(outcome).toEqual({ kind: "limit_stopped", reason: "Bauzeit abgelaufen (build_minutes 0.1)" });
-    expect(executed).toBe(0);
+    expect(executed).toBe(1);
     expect(await noLeftovers()).toBe(true);
   }, 120_000);
 });

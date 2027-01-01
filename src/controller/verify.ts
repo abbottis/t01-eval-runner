@@ -18,14 +18,19 @@ import type { ScreenResult, TrialRecord } from "./screen.ts";
  * - Bedingungen müssen unverändert sein (Suite, Modell, Route, Thinking, Tokenizer, Outputreserve, Judges,
  *   Grader-Images, Budgets). Ein anderer Preis ist nur ein Hinweis (Konzept 7.1: Datum und Backend).
  * - Runner: Der Screen muss mit einer Version laufen, deren Trialpfad dem aktuellen gleicht (Entscheidung Tobias
- *   2026-12-23: Verify v0.3.0 auf Screens v0.2.0 mit Nachweis „Trialpfad unverändert“, siehe SPEC 16j).
+ *   2026-12-23: Verify v0.3.0 auf Screens v0.2.0 mit Nachweis „Trialpfad unverändert“, siehe SPEC 16j; seit v0.4.0
+ *   beginnt der Nachweis neu, siehe SPEC 16p).
  * - Startregel: keine offene Abrechnung, Prognose nach 7.4 gegen Teil- und Gesamtbudget, Restzeit aus 240 Minuten.
  */
 
 type Budget = z.infer<typeof BudgetConfig>;
 
-/** Runner-Versionen, deren Trialpfad (Proxy, Schätzung, Reservierung, Adapter, Grader, Judges) dem aktuellen gleicht */
-export const TRIAL_PATH_COMPATIBLE_RUNNERS: readonly string[] = ["0.2.0", "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5"];
+/**
+ * Runner-Versionen, deren Trialpfad (Proxy, Schätzung, Reservierung, Adapter, Grader, Judges) dem aktuellen gleicht.
+ * v0.4.0 ändert die Testbedingungen absichtlich (Limits genannt, Bewertung am Limit, Ausführungsschritt; Konzept 1.7):
+ * Screens von v0.2.0 bis v0.3.5 sind nicht fortsetzbar. Nachweis ab hier: tests/trial-path-v040.test.ts.
+ */
+export const TRIAL_PATH_COMPATIBLE_RUNNERS: readonly string[] = ["0.4.0"];
 
 /** Runden eines Verify einschließlich Screen (Konzept 7.1): Screen = Runde 1, Verify ergänzt 2 und 3 */
 export const VERIFY_ROUNDS: readonly number[] = [2, 3];
@@ -124,6 +129,9 @@ export function compareConditions(screen: RunManifest, current: RunManifest, exp
   });
   diff("Inputschätzung", tok(screen), tok(current));
   diff("Mindest-Output", screen.output_reserve_tokens ?? 0, current.output_reserve_tokens ?? 0);
+  // v0.4.0: genannte Limits und Bewertung am Limit sind Testbedingungen; ein Screen ohne sie wird nicht fortgesetzt
+  diff("Limitregel", screen.trial_limits ?? null, current.trial_limits ?? null);
+  diff("Ausführungsschritt", screen.execution_tasks ?? [], current.execution_tasks ?? []);
   diff("Judge-Paar", screen.judges ?? null, current.judges ?? null);
   const images = (m: RunManifest) => (m.grader_images ?? []).map((i) => ({ kind: i.kind, image_id: i.image_id })).sort((a, b) => a.kind.localeCompare(b.kind));
   diff("Grader-Images", images(screen), images(current));

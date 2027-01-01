@@ -16,13 +16,16 @@ export type Usage = {
 };
 
 export type Scenario =
-  /** provider: Anbieterfeld der Antwort; reasoningDetails: `reasoning_details` der Nachricht bzw. des ersten Deltas. */
-  | { kind: "json"; id: string; usage: Usage | null; content?: string; provider?: string; reasoningDetails?: unknown[] }
+  /**
+   * provider: Anbieterfeld der Antwort; reasoningDetails: `reasoning_details` der Nachricht bzw. des ersten Deltas.
+   * finishReason: Antwortende, Standard "stop" ("length" = am Höchstwert abgeschnitten); content "" = leere Antwort.
+   */
+  | { kind: "json"; id: string; usage: Usage | null; content?: string; provider?: string; reasoningDetails?: unknown[]; finishReason?: string }
   /**
    * usageSnapshots > 1 simuliert mehrfach gesendete Usage; der letzte Wert gilt.
    * toolCalls: Tool-Aufrufe im OpenAI-Streamformat (für Pi); dann finish_reason "tool_calls".
    */
-  | { kind: "stream"; id: string; usage: Usage | null; usageSnapshots?: number; content?: string[]; toolCalls?: ToolCall[]; provider?: string; reasoningDetails?: unknown[] }
+  | { kind: "stream"; id: string; usage: Usage | null; usageSnapshots?: number; content?: string[]; toolCalls?: ToolCall[]; provider?: string; reasoningDetails?: unknown[]; finishReason?: string }
   /** Bricht die Verbindung nach dem ersten Chunk ab, ohne Usage. */
   | { kind: "stream_abort"; id: string }
   | { kind: "error"; status: number; body: unknown };
@@ -114,7 +117,7 @@ export class FakeOpenRouter {
           JSON.stringify({
             id: s.id,
             ...(s.provider ? { provider: s.provider } : {}),
-            choices: [{ index: 0, message: { role: "assistant", content: s.content ?? "ok", ...(s.reasoningDetails ? { reasoning_details: s.reasoningDetails } : {}) }, finish_reason: "stop" }],
+            choices: [{ index: 0, message: { role: "assistant", content: s.content ?? "ok", ...(s.reasoningDetails ? { reasoning_details: s.reasoningDetails } : {}) }, finish_reason: s.finishReason ?? "stop" }],
             ...(s.usage ? { usage: s.usage } : {}),
           }),
         );
@@ -130,7 +133,7 @@ export class FakeOpenRouter {
           const delta = { tool_calls: [{ index, id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }] };
           res.write(`data: ${JSON.stringify({ id: s.id, choices: [{ index: 0, delta }] })}\n\n`);
         });
-        const finish = s.toolCalls?.length ? "tool_calls" : "stop";
+        const finish = s.finishReason ?? (s.toolCalls?.length ? "tool_calls" : "stop");
         res.write(`data: ${JSON.stringify({ id: s.id, choices: [{ index: 0, delta: {}, finish_reason: finish }] })}\n\n`);
         const n = s.usage ? (s.usageSnapshots ?? 1) : 0;
         for (let i = 0; i < n; i++) {

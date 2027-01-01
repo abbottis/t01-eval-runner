@@ -83,7 +83,11 @@ export function buildReviewList(records: TrialRecord[], opts: { current: JudgeVe
       human: human ? applyHuman(res, human) : null,
     });
   }
-  const must = items.filter((i) => i.review_status !== "checked" && (i.review_status === "needs_review" || i.critical.some((c) => c.source === "judge") || i.borderline)).map((i) => i.trial_id);
+  // v0.4.0: Ein Versuch am Aufgabenlimit ist bewertet, bleibt aber in jedem Fall nicht bestanden (Konzept 6.3). Eine
+  // menschliche Prüfung kann daran nichts ändern; er steht deshalb in der Liste, aber nicht unter den Pflichtfällen.
+  const must = items
+    .filter((i) => i.status !== "limit_stopped" && i.review_status !== "checked" && (i.review_status === "needs_review" || i.critical.some((c) => c.source === "judge") || i.borderline))
+    .map((i) => i.trial_id);
   return { items, must_review: must };
 }
 

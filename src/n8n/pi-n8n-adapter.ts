@@ -3,8 +3,9 @@ import { dirname, join } from "node:path";
 import { Type } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { N8nAllowlist, type N8nBuild } from "../../contracts/index.ts";
+import { BUILD_TIME_REASON, isTaskLimit } from "../controller/limit-stop.ts";
 import type { AdapterOutcome, TaskAdapter, TrialContext } from "../controller/screen.ts";
-import { PiAdapter } from "../pi/adapter.ts";
+import { PiAdapter, type PiAdapterOptions } from "../pi/adapter.ts";
 import { PI_NODE_IMAGE } from "../sandbox/images.ts";
 import { DockerN8nImportBackend, loadN8nCatalog, N8N_VERSION, type N8nImportBackend, WorkflowValidator } from "./validator.ts";
 import type { N8nNodeCatalog } from "./workflow-check.ts";
@@ -14,8 +15,13 @@ import type { N8nNodeCatalog } from "./workflow-check.ts";
  *
  * Bauphase (höchstens `build_minutes`): Pi wie bei `pi_container` (Node-Arbeitsimage, nur Proxy erreichbar)
  * plus Werkzeug `validate_workflow`, das der Runner ausführt (validator.ts). Endet Pi von selbst, folgt die
- * Ausführungsphase (R3b, `N8nExecutionPhase`). Proxy-Stopp oder überschrittene Bauzeit → `limit_stopped`
- * ohne Ausführung und ohne Bewertung (Entscheidung F2). Validatorzeit zählt zur Trialzeit, nicht als Request.
+ * Ausführungsphase (R3b, `N8nExecutionPhase`). Validatorzeit zählt zur Trialzeit, nicht als Request.
+ *
+ * Ab v0.4.0 (Konzept 4.1 A7 „Abgelaufene Bauzeit“, 6.3): Endet die Bauphase an der Bauzeit oder an einem
+ * Aufgabenlimit des Proxys (Requests, Input, Output), wird die vorhandene Workflow-Datei trotzdem ausgeführt; das
+ * Ergebnis bleibt `limit_stopped`, und der Controller bewertet den Arbeitsstand. Bis v0.3.5 endete der Trial dort
+ * ohne Ausführung und ohne Bewertung (Entscheidung F2). Läuft die Frist des ganzen Versuchs ab, bleibt keine Zeit
+ * für die Ausführung. Die Standzeile an den Werkzeugergebnissen zeigt die Bauzeit und die Zahl der Validierungen.
  */
 
 /** Ausführungsphase in einer frischen Bewertungsinstanz (R3b). */
@@ -33,6 +39,8 @@ export interface PiN8nAdapterOptions {
   backend?: (build: N8nBuild) => N8nImportBackend;
   /** Ausführungsphase (R3b); fehlt sie, endet der Trial nach dem Bau mit infra_error */
   execution?: N8nExecutionPhase;
+  /** Bauphase, austauschbar für Tests ohne Docker; Standard: PiAdapter */
+  pi?: (opts: PiAdapterOptions) => TaskAdapter;
   now?: () => number;
 }
 
@@ -63,7 +71,7 @@ export class PiN8nAdapter implements TaskAdapter {
     let validator: WorkflowValidator | undefined;
     const backend = this.opts.backend?.(build) ?? new DockerN8nImportBackend({ credential: build.placeholders.credential });
     const logFile = join(dirname(ctx.workDir), "n8n", "validator.jsonl");
-    const pi = new PiAdapter({
+    const pi = (this.opts.pi ?? ((o: PiAdapterOptions) => new PiAdapter(o)))({
       image: this.opts.image ?? PI_NODE_IMAGE,
       ...(this.opts.retry ? { retry: this.opts.retry } : {}),
       extraTools: (_c, executor) => {
@@ -83,19 +91,36 @@ export class PiN8nAdapter implements TaskAdapter {
     ctx.signal.addEventListener("abort", onTrialAbort, { once: true });
     if (ctx.signal.aborted) buildCtl.abort(ctx.signal.reason);
     let outcome: AdapterOutcome;
+    const buildStart = now();
+    // Für den Kandidaten zählt die Bauzeit, nicht die Frist des ganzen Versuchs (Konzept 7.2)
+    const limitStatus: TrialContext["limitStatus"] = () => {
+      const s = ctx.limitStatus?.();
+      if (!s) return null;
+      return {
+        ...s,
+        time: { elapsed_ms: now() - buildStart, total_ms: build.build_minutes * 60_000, label: "Bauzeit" },
+        extra: [`Validierung ${Math.min(validator?.callCount ?? 0, build.validator_max_calls)} von ${build.validator_max_calls}`],
+      };
+    };
     try {
-      outcome = await pi.run({ ...ctx, signal: buildCtl.signal });
+      outcome = await pi.run({ ...ctx, signal: buildCtl.signal, limitStatus });
     } finally {
       clearTimeout(timer);
       ctx.signal.removeEventListener("abort", onTrialAbort);
       ctx.reportDiagnostics?.({ validator_calls: validator?.callCount ?? 0, validator_imports: validator?.importCount ?? 0 });
     }
     if (ctx.signal.aborted) return { kind: "limit_stopped", reason: "Bearbeitungszeit abgelaufen" };
-    if (buildTimedOut) return { kind: "limit_stopped", reason: `Bauzeit abgelaufen (build_minutes ${build.build_minutes})` };
-    if (outcome.kind !== "completed") return outcome;
+    // Bauphase am Limit: Der vorhandene Workflow wird trotzdem ausgeführt, das Ergebnis bleibt der Limitabbruch
+    let limit: AdapterOutcome | null = null;
+    if (buildTimedOut) limit = { kind: "limit_stopped", reason: `${BUILD_TIME_REASON} (build_minutes ${build.build_minutes})` };
+    else if (outcome.kind === "limit_stopped" && isTaskLimit(outcome.reason)) limit = outcome;
+    else if (outcome.kind !== "completed") return outcome;
 
     if (!this.opts.execution) return { kind: "infra_error", reason: "Ausführungsphase für pi_n8n nicht verfügbar" };
-    return this.opts.execution.run(ctx, { build, deadlineMs: now() + build.run_minutes * 60_000 });
+    const executed = await this.opts.execution.run(ctx, { build, deadlineMs: now() + build.run_minutes * 60_000 });
+    if (!limit) return executed;
+    // Scheitert die Ausführung an der Umgebung, zählt das; sonst bleibt der Grund aus der Bauphase
+    return executed.kind === "infra_error" ? executed : limit;
   }
 }
 

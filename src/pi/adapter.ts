@@ -7,6 +7,7 @@ import { TrialSandbox, WORK_DIR } from "../sandbox/trial-sandbox.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { PiToolName } from "../../contracts/index.ts";
 import type { WorkspaceExecutor } from "../sandbox/executor.ts";
+import { formatLimitStatus, limitPromptLines } from "./limit-notice.ts";
 import { createPiTrialSession, type PiTrialSession, resolvePiTools, type ThinkingLevel } from "./trial-session.ts";
 
 /**
@@ -28,7 +29,8 @@ const TOOL_LABELS: Record<PiToolName, string> = {
 
 /**
  * Rahmen-Systemprompt des Runners: nur Arbeitsumgebung und Werkzeuge, keine Aufgabeninhalte (die kommen aus dem Briefing).
- * Nennt nur die freigegebenen Werkzeuge (Manifest `tools`, C.4/R1).
+ * Nennt nur die freigegebenen Werkzeuge (Manifest `tools`, C.4/R1). Ab v0.4.0 stehen in `extraLines` auch die Limits
+ * des Versuchs (limit-notice.ts, Konzept 7.2).
  */
 export function piSystemPrompt(tools?: readonly PiToolName[], extraLines: readonly string[] = []): string {
   const allowed = resolvePiTools(tools);
@@ -111,7 +113,12 @@ export class PiAdapter implements TaskAdapter {
           token: ctx.token,
           trialMaxOutputTokens: ctx.task.limits.max_output_tokens,
           executor: sandbox.executor,
-          systemPrompt: piSystemPrompt(ctx.task.tools, extra?.promptLines),
+          // v0.4.0: Limits des Versuchs im Rahmenprompt, laufender Stand an jedem Werkzeugergebnis (Konzept 7.2)
+          systemPrompt: piSystemPrompt(ctx.task.tools, [...(extra?.promptLines ?? []), ...limitPromptLines(ctx.task, ctx.maxOutputTokensPerRequest)]),
+          toolResultNote: () => {
+            const status = ctx.limitStatus?.();
+            return status ? formatLimitStatus(status) : null;
+          },
           ...(ctx.task.tools ? { tools: ctx.task.tools } : {}),
           ...(extra ? { extraTools: extra.tools } : {}),
           model: { maxTokens: ctx.maxOutputTokensPerRequest, reasoning: ctx.thinking.mode !== "off" },
@@ -156,6 +163,8 @@ export class PiAdapter implements TaskAdapter {
       await pi?.dispose().catch(() => {});
       await sandbox?.destroy();
       Object.assign(log, events);
+      // Welche Standzeile an welchem Werkzeugergebnis stand (Abnahmetest 46); die Session selbst speichert sie nicht
+      log.limit_notes = pi?.toolResultNotes ?? [];
       await writeFile(join(logDir, "run.json"), `${JSON.stringify(log, null, 2)}\n`);
     }
   }

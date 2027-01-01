@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FxRate } from "../contracts/index.ts";
 import { runScreen } from "../src/controller/screen.ts";
+import { GuardedGraderRunner } from "../src/grading/artifact-guard.ts";
 import { DockerGraderRunner } from "../src/grading/docker-runner.ts";
 import { SuiteGrader } from "../src/grading/suite-grader.ts";
 import { PI_IMAGES, PiAdapter } from "../src/pi/adapter.ts";
@@ -74,6 +75,66 @@ describe("DockerGraderRunner", () => {
     const res = await new DockerGraderRunner().run(await spec("graders/fehlt.ts"));
     expect(res.code).not.toBe(0);
     expect(res.stderrTail).toMatch(/Cannot find module|ERR_MODULE_NOT_FOUND/);
+  });
+});
+
+describe("Abnahmetest 48: Ausführungsschritt im Container (v0.4.0)", () => {
+  // Programm wie in einer Suite: prüft, was der Kandidatencode im Ausführungscontainer erreichen könnte
+  const PROBE = `
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+const arg = (n) => process.argv[process.argv.indexOf(n) + 1];
+const tryWrite = (p) => { try { writeFileSync(p, "x"); return "beschreibbar"; } catch { return "geschuetzt"; } };
+let netz;
+try { await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(5000) }); netz = "erreichbar"; } catch { netz = "kein-netz"; }
+writeFileSync(arg("--out"), JSON.stringify({
+  netz, suite: existsSync("/suite"), artifacts: existsSync("/artifacts"), wurzel: readdirSync("/").filter((n) => ["suite", "artifacts", "harness", "work", "out", "observations"].includes(n)).sort(),
+  work: tryWrite(arg("--work") + "/x"), harness: tryWrite(arg("--harness") + "/x"), uid: process.getuid(),
+  harnessDateien: readdirSync(arg("--harness"), { recursive: true }).sort(), arbeit: readdirSync(arg("--work")).sort(),
+}));
+`;
+
+  it("ohne Netz und ohne Suite: sichtbar sind nur /work, /harness und /out; der Prüfer liest die Beobachtungen", async () => {
+    const suiteDir = join(dir, "suite");
+    const workDir = join(dir, "trial", "work");
+    await mkdir(join(suiteDir, "exec"), { recursive: true });
+    await mkdir(join(suiteDir, "reference"), { recursive: true });
+    await mkdir(workDir, { recursive: true });
+    await writeFile(join(suiteDir, "exec", "probe.mjs"), PROBE);
+    await writeFile(join(suiteDir, "exec", "cases.json"), "[]\n");
+    await writeFile(join(suiteDir, "reference", "expected.json"), '{"geheim":true}\n');
+    await writeFile(join(suiteDir, "grade.mjs"), `
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+const arg = (n) => process.argv[process.argv.indexOf(n) + 1];
+const obs = readFileSync(arg("--observations"), "utf8");
+const status = JSON.parse(readFileSync(join(dirname(arg("--observations")), "execution.json"), "utf8"));
+let schreibbar = "geschuetzt";
+try { writeFileSync(arg("--observations"), "x"); schreibbar = "beschreibbar"; } catch {}
+writeFileSync(arg("--out"), JSON.stringify({ grade_version: 1, task_id: arg("--task"), criteria: [{ id: "C1", points: 2, method: "probe", evidence: JSON.stringify({ obs: JSON.parse(obs), exit: status.exit_code, beobachtungen: schreibbar }) }], critical_flags: [] }));
+`);
+    await writeFile(join(workDir, "loesung.js"), "export const x = 1;\n");
+    const task = { task_id: "A6", graders: [{ kind: "deterministic", entrypoint: "grade.mjs", timeout_seconds: 60, execution: { entrypoint: "exec/probe.mjs", files: ["exec/cases.json"], timeout_seconds: 60 } }] } as unknown as Parameters<SuiteGrader["deterministicGrades"]>[0]["task"];
+    const [grade] = await new SuiteGrader({ runner: new GuardedGraderRunner(new DockerGraderRunner()), scoring: { max_points: 20, pass_threshold: 16 } }).deterministicGrades({ task, suiteDir, workDir });
+    expect(JSON.parse(grade!.criteria[0]!.evidence)).toEqual({
+      obs: { netz: "kein-netz", suite: false, artifacts: false, wurzel: ["harness", "out", "work"], work: "geschuetzt", harness: "geschuetzt", uid: 1000, harnessDateien: ["exec", "exec/cases.json", "exec/probe.mjs"], arbeit: ["loesung.js"] },
+      exit: 0,
+      beobachtungen: "geschuetzt",
+    });
+    expect((await docker(["ps", "-aq", "--filter", "label=t01.role=execution"])).stdout.toString().trim()).toBe("");
+    expect(await noGraderContainers()).toBe(true);
+  });
+
+  it("beendet einen hängenden Ausführungsschritt beim Zeitlimit und entfernt den Container", async () => {
+    const harnessDir = join(dir, "harness");
+    const outDir = join(dir, "out");
+    const workDir = join(dir, "work");
+    for (const d of [harnessDir, outDir, workDir]) await mkdir(d, { recursive: true });
+    await writeFile(join(harnessDir, "haengt.mjs"), "await new Promise((r) => setTimeout(r, 600_000));\n");
+    const t0 = Date.now();
+    const res = await new DockerGraderRunner().execute({ entrypoint: "haengt.mjs", taskId: "A6", harnessDir, artifactsDir: workDir, outDir, stepDir: dir, timeoutMs: 3_000 });
+    expect(res).toMatchObject({ code: null, timedOut: true });
+    expect(Date.now() - t0).toBeLessThan(20_000);
+    expect((await docker(["ps", "-aq", "--filter", "label=t01.role=execution"])).stdout.toString().trim()).toBe("");
   });
 });
 

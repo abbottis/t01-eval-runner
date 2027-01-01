@@ -134,6 +134,12 @@ export interface RequestRow {
   response_reasoning_details: number | null;
   /** Anbieter laut Antwort (`provider`), Beleg für die feste Route; null, wenn die Antwort keinen nennt. */
   upstream_provider: string | null;
+  /** `finish_reason` der Antwort (ab v0.4.0); null in älteren Kostenbüchern oder wenn die Antwort keinen nennt. */
+  finish_reason: string | null;
+  /** Antwort enthielt Text außer Leerraum (1/0, ab v0.4.0); null, solange keine Antwort ausgewertet wurde. Der Text selbst wird nicht gespeichert. */
+  response_has_content: number | null;
+  /** Antwort enthielt mindestens einen Werkzeugaufruf (1/0, ab v0.4.0); null, solange keine Antwort ausgewertet wurde. */
+  response_has_tool_call: number | null;
   /** Ab v0.1.3, sonst null: volle und inkrementelle Schätzung, Methode, Grund, Basis, Gate (siehe EstimateDetail) */
   est_full: number | null;
   est_incremental: number | null;
@@ -279,6 +285,9 @@ function requestsTable(name: string): string {
   history_reasoning_details INTEGER,
   response_reasoning_details INTEGER,
   upstream_provider TEXT,
+  finish_reason TEXT,
+  response_has_content INTEGER,
+  response_has_tool_call INTEGER,
   est_full INTEGER,
   est_incremental INTEGER,
   estimate_method TEXT,
@@ -375,6 +384,14 @@ const ESTIMATE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
  * Abbruchgrund, wenn eine Route max_tokens nicht einhält und der Trial dadurch seinen Outputrahmen überschreitet
  * (v0.1.4, Entscheidung Tobias 2026-12-08: Abbruch ohne Bewertung, gleiche Hülle für alle Modelle).
  */
+/** Verbrauch und Grenzen eines Trials aus dem Kostenbuch (v0.4.0); Grundlage der Standzeile an den Werkzeugergebnissen. */
+export interface TrialLimitState {
+  requests: { used: number; max: number };
+  input_tokens: { used: number; max: number };
+  output_tokens: { used: number; max: number };
+  deadline_ms: number;
+}
+
 export const OUTPUT_OVERRUN_REASON = "output_limit (Route überschritt max_tokens)";
 
 /** Betrag, der für einen Request gegen das Budget zählt: abgerechnet, sonst reserviert. */
@@ -397,7 +414,7 @@ export class Ledger {
     // Kostenbücher vor tokenizer_offset (bis v0.1.1)
     if (!reqCols.has("tokenizer_offset")) this.db.exec("ALTER TABLE requests ADD COLUMN tokenizer_offset INTEGER");
     // Kostenbücher vor Verlaufs- und Anbieterspalten (bis 2411dd4)
-    for (const [col, type] of [["history_assistant", "INTEGER"], ["history_reasoning_details", "INTEGER"], ["response_reasoning_details", "INTEGER"], ["upstream_provider", "TEXT"]] as const) {
+    for (const [col, type] of [["history_assistant", "INTEGER"], ["history_reasoning_details", "INTEGER"], ["response_reasoning_details", "INTEGER"], ["upstream_provider", "TEXT"], ["finish_reason", "TEXT"], ["response_has_content", "INTEGER"], ["response_has_tool_call", "INTEGER"]] as const) {
       if (!reqCols.has(col)) this.db.exec(`ALTER TABLE requests ADD COLUMN ${col} ${type}`);
     }
     // Kostenbücher vor der inkrementellen Schätzung (bis v0.1.2); die Tabelle rejections legt SCHEMA an
@@ -692,10 +709,44 @@ export class Ledger {
    * Antwortmerkmale ohne Inhalt (Abnahmetest 37, feste Route): ob die Antwort `reasoning_details` trug und welcher
    * Anbieter sie geliefert hat. Unabhängig von der Abrechnung, auch für offene Requests.
    */
-  noteResponse(requestId: string, r: { reasoning_details: boolean | null; provider: string | null }): void {
+  noteResponse(
+    requestId: string,
+    r: { reasoning_details: boolean | null; provider: string | null; finish_reason?: string | null; has_content?: boolean | null; has_tool_call?: boolean | null },
+  ): void {
+    const bit = (v: boolean | null | undefined) => (v === null || v === undefined ? null : v ? 1 : 0);
     this.db
-      .prepare("UPDATE requests SET response_reasoning_details = ?, upstream_provider = COALESCE(?, upstream_provider) WHERE request_id = ?")
-      .run(r.reasoning_details === null ? null : r.reasoning_details ? 1 : 0, r.provider, requestId);
+      .prepare(
+        `UPDATE requests SET response_reasoning_details = ?, upstream_provider = COALESCE(?, upstream_provider),
+           finish_reason = ?, response_has_content = ?, response_has_tool_call = ? WHERE request_id = ?`,
+      )
+      .run(bit(r.reasoning_details), r.provider, r.finish_reason ?? null, bit(r.has_content), bit(r.has_tool_call), requestId);
+  }
+
+  /**
+   * Letzter Request eines Trials mit den Antwortmerkmalen (v0.4.0): Daraus leitet der n8n-Adapter ab, an welcher Stufe
+   * ein Ablauf ohne verwertbaren Inhalt endete (Konzept 4.1 A1 „Stufe ohne Inhalt“). null ohne Request.
+   */
+  lastResponse(trialId: string): Pick<RequestRow, "request_id" | "stage_id" | "status" | "finish_reason" | "response_has_content" | "response_has_tool_call"> | null {
+    const row = this.db
+      .prepare("SELECT request_id, stage_id, status, finish_reason, response_has_content, response_has_tool_call FROM requests WHERE trial_id = ? ORDER BY started_ms DESC, rowid DESC LIMIT 1")
+      .get(trialId) as Pick<RequestRow, "request_id" | "stage_id" | "status" | "finish_reason" | "response_has_content" | "response_has_tool_call"> | undefined;
+    return row ?? null;
+  }
+
+  /**
+   * Stand eines Trials gegen seine Grenzen, mit denselben Werten, mit denen `reserve` entscheidet (v0.4.0, Konzept 7.2
+   * „Limits sind den Kandidaten bekannt“): Requests, Input (nativ, sonst Schätzung), Output (nativ, sonst Rahmen).
+   */
+  trialLimitState(trialId: string): TrialLimitState | null {
+    const t = this.getTrial(trialId);
+    if (!t) return null;
+    const u = this.trialUsage(trialId);
+    return {
+      requests: { used: u.n, max: t.max_requests },
+      input_tokens: { used: u.inp, max: t.max_input_tokens },
+      output_tokens: { used: u.outp, max: t.max_output_tokens },
+      deadline_ms: t.deadline_ms,
+    };
   }
 
   markPending(requestId: string, p: { generation_id: string | null; error: string; now_ms: number }): void {

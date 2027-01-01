@@ -74,7 +74,7 @@ async function options(over: Partial<ScreenOptions> = {}): Promise<ScreenOptions
     graders: { A2: fileGrader, A6: fileGrader },
     planned: { judge_eur: 0, setup_eur: 0 },
     outRoot: dir,
-    runner: { version: "0.3.0", commit: "c".repeat(40) },
+    runner: { version: "0.4.0", commit: "c".repeat(40) },
     reconcileSleep: async () => {},
     generationCheck: false,
     ...over,
@@ -156,13 +156,13 @@ describe("Verify-Fortsetzung", () => {
 
     // Neuauswertung aus Rohdaten findet das gemeinsame Kostenbuch
     const { runReport } = await import("../src/cli/report-run.ts");
-    expect(await runReport(["--run", v.out_dir], { log: () => {}, err: () => {}, renderer: { version: "0.3.0", commit: "c".repeat(40) } })).toBe(0);
+    expect(await runReport(["--run", v.out_dir], { log: () => {}, err: () => {}, renderer: { version: "0.4.0", commit: "c".repeat(40) } })).toBe(0);
     expect(JSON.parse(await readFile(join(v.out_dir, "report.json"), "utf8")).budget.total.settled_usd).toBeCloseTo(sum, 12);
   });
 
   it("Screen-Bericht nach Verify enthält nur den Screen (v0.3.2)", async () => {
     const { runReport } = await import("../src/cli/report-run.ts");
-    const quiet = { log: () => {}, err: () => {}, renderer: { version: "0.3.0", commit: "c".repeat(40) } };
+    const quiet = { log: () => {}, err: () => {}, renderer: { version: "0.4.0", commit: "c".repeat(40) } };
     const read = (d: string, f: string) => readFile(join(d, f), "utf8");
     const files = ["report.json", "report.md", "report.html", "summary.csv", "requests.csv", "rejections.csv"];
     const s = await screen();
@@ -272,6 +272,18 @@ describe("Verify-Fortsetzung", () => {
     expect(v.stop_reason).toMatch(/Screen lief mit Runner 0\.1\.4; Trialpfad nicht als unverändert nachgewiesen/);
   });
 
+  it("setzt Screens bis v0.3.5 nicht fort: v0.4.0 ändert die Testbedingungen (Limits genannt, Bewertung am Limit)", async () => {
+    const s = await screen();
+    const found = await findExperimentRuns(dir, s.experiment_id);
+    // Manifest eines Screens von v0.3.5: älterer Stand, ohne Limitregel und Ausführungsschritt
+    const { trial_limits: _l, execution_tasks: _e, ...manifest } = found.screens[0]!.manifest!;
+    const old = { ...found.screens[0]!, manifest: { ...manifest, runner_version: "0.3.5" } };
+    const v = await runScreen(await options({ verify: { screen: old, priorVerifies: [] } }));
+    expect(v.started).toBe(false);
+    expect(v.stop_reason).toMatch(/Screen lief mit Runner 0\.3\.5; Trialpfad nicht als unverändert nachgewiesen \(zulässig: 0\.4\.0\)/);
+    expect(v.stop_reason).toMatch(/Limitregel geändert \(Screen null, jetzt \{"disclosed":true,"graded_at_limit":true\}\)/);
+  });
+
   it("lehnt einen Teilscreen und einen gestoppten Screen ab", async () => {
     answers(1);
     const part = await runScreen(await options({ taskIds: ["A2"] }));
@@ -297,7 +309,9 @@ describe("Verify-Übersicht je Aufgabe", () => {
     expect(r!.cost_per_success_eur).toBeCloseTo(0.6, 9);
     expect(r!.elapsed_seconds).toEqual({ median: 120, min: 60, max: 180, n: 3 });
     const { verifyRow } = await import("../src/reporting/document.ts");
-    expect(verifyRow(r!)[6]).toMatch(/ein Erfolg, kein Medianvergleich/);
+    expect(verifyRow(r!)[7]).toMatch(/ein Erfolg, kein Medianvergleich/);
+    // v0.4.0: Punktespalte; ohne Endwert steht ein Strich
+    expect(verifyRow(r!)[3]).toBe("–");
   });
 });
 
@@ -314,12 +328,12 @@ describe("Verify-Übersicht mit offenen Kosten und Budgetabbruch (v0.3.1)", () =
     expect(r!.statuses).toEqual(["bestanden", "abgebrochen", "abgebrochen (Budget)"]);
     const cells = verifyRow(r!);
     expect(cells[2]).toBe("1: bestanden, 2: abgebrochen, 3: abgebrochen (Budget)");
-    expect(cells[4]).toBe("vorläufig: 2 von 3 Versuchen abgerechnet");
-    expect(cells[5]).toBe("unbekannt: 2 von 3 Versuchen bekannt");
-    expect(cells[6]).toBe("unbekannt");
+    expect(cells[5]).toBe("vorläufig: 2 von 3 Versuchen abgerechnet");
+    expect(cells[6]).toBe("unbekannt: 2 von 3 Versuchen bekannt");
+    expect(cells[7]).toBe("unbekannt");
     const csv = renderVerifySummaryCsv([r!]).split("\n");
-    expect(csv[0]).toMatch(/,cost_settled_attempts,tokens_known_attempts,budget_stops,human_checked$/);
-    expect(csv[1]).toMatch(/,,,,,,,,,false,2,2,1,0$/);
+    expect(csv[0]).toMatch(/,cost_settled_attempts,tokens_known_attempts,budget_stops,human_checked,limit_reached,score_median,score_min,score_max,score_known_attempts$/);
+    expect(csv[1]).toMatch(/,,,,,,,,,false,2,2,1,0,0,,,,0$/);
   });
 });
 

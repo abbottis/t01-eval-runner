@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { PiToolName } from "../../contracts/index.ts";
 import type { WorkspaceExecutor } from "../sandbox/executor.ts";
+import { installToolResultNotes, type ToolResultNote } from "./limit-notice.ts";
 
 /**
  * Pi über das SDK (`@earendil-works/pi-coding-agent`, exakt gepinnt) im Prozess der Teststeuerung.
@@ -27,6 +28,7 @@ import type { WorkspaceExecutor } from "../sandbox/executor.ts";
  * - Explizite Tools: read, bash, edit, write oder die im Manifest freigegebene Teilmenge (`tools`, C.4/R1);
  *   alle laufen über den WorkspaceExecutor (Container), nie lokal.
  * - Einziger Modellzugang ist der lokale Proxy mit dem Trial-Token; das Modell bestimmt der Proxy, nicht Pi.
+ * - Limithinweise (v0.4.0): Eine Zeile mit dem laufenden Stand an jedem Werkzeugergebnis (limit-notice.ts).
  * - Kompaktierung aus. HTTP-Retries in pi-ai aus; Session-Retries klein und sichtbar, damit jeder
  *   Wiederholungsversuch als eigener Request durch den Proxy läuft und im Kostenbuch steht (Abnahmetest 25).
  */
@@ -84,10 +86,17 @@ export interface PiTrialOptions {
   tools?: readonly PiToolName[];
   /** Zusätzliche Werkzeuge, die im Runner-Prozess laufen (A7: validate_workflow); nie lokale Datei- oder Shellzugriffe. */
   extraTools?: ToolDefinition[];
+  /**
+   * Zeile, die an jedes Werkzeugergebnis angehängt wird (v0.4.0: laufender Stand der Limits, Konzept 7.2).
+   * Wird je Werkzeugaufruf einmal abgefragt; null hängt nichts an.
+   */
+  toolResultNote?: () => string | null;
 }
 
 export interface PiTrialSession {
   session: AgentSession;
+  /** Angehängte Zeilen je Werkzeugaufruf in Sendereihenfolge; leer ohne `toolResultNote` */
+  toolResultNotes: ToolResultNote[];
   dispose(): Promise<void>;
 }
 
@@ -163,8 +172,11 @@ export async function createPiTrialSession(opts: PiTrialOptions): Promise<PiTria
       customTools: [...createWorkspaceTools(opts.executor, tools), ...(opts.extraTools ?? [])],
     });
 
+    const toolResultNotes = opts.toolResultNote ? installToolResultNotes(session, opts.toolResultNote).notes : [];
+
     return {
       session,
+      toolResultNotes,
       async dispose() {
         session.dispose();
         await rm(agentDir, { recursive: true, force: true });

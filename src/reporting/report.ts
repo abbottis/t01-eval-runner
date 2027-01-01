@@ -35,6 +35,14 @@ export interface RunManifest {
   tokenizer?: TokenizerManifest;
   /** Mindest-Output je Kandidatenrequest für die Kostenreservierung (Profil `model.output_reserve_tokens`, ab v0.1.4; fehlt = 0) */
   output_reserve_tokens?: number;
+  /**
+   * Limitregel des Laufs (ab v0.4.0, Konzept 7.2 und 6.3): Die Aufgabenlimits stehen im Rahmenprompt und als Standzeile
+   * an jedem Werkzeugergebnis; ein Versuch am Aufgabenlimit wird bewertet und bleibt nicht bestanden. Fehlt in Läufen
+   * bis v0.3.5: Dort kannten die Kandidaten die Limits nicht, und ein Abbruch blieb ohne Bewertung.
+   */
+  trial_limits?: { disclosed: boolean; graded_at_limit: boolean };
+  /** Aufgaben, deren Prüfer einen Ausführungsschritt ohne Suite verlangen (ab v0.4.0, Konzept 6.4) */
+  execution_tasks?: string[];
   /** Festes Judge-Paar des Laufs (Konzept 6.1, 11.2); null ohne Judges, fehlt in Läufen vor C.5 */
   judges?: { pair_id: string; pair_version: string; judges: Array<{ judge_id: string; model: string }> } | null;
   price: RoutePrice;
@@ -106,6 +114,10 @@ export interface TrialSummary {
   output_over_limit: number;
   /** Letzte Ablehnung an einer Trialgrenze (Input, Output, Requests) mit allen Entscheidungswerten; null ohne (ab v0.1.3) */
   limit_stop: RejectionRow | null;
+  /** Antworten, die am Höchstwert je Antwort endeten (finish_reason length; ab v0.4.0, in älteren Kostenbüchern 0) */
+  responses_at_cap: number;
+  /** Davon ohne Text und ohne Werkzeugaufruf, also ohne verwertbaren Inhalt (Konzept 7.2; ab v0.4.0) */
+  responses_without_content: number;
 }
 
 export interface ReportData {
@@ -231,6 +243,8 @@ export function buildReport(
       reasoning_exhausted: rows.filter(isReasoningExhausted).length,
       output_over_limit: rows.filter((r) => r.output_over_limit === 1).length,
       limit_stop: rejections.filter((x) => x.trial_id === t.trial_id && (LIMIT_CODES as readonly string[]).includes(x.code)).at(-1) ?? null,
+      responses_at_cap: rows.filter((r) => r.finish_reason === "length").length,
+      responses_without_content: rows.filter((r) => r.finish_reason === "length" && r.response_has_content === 0 && r.response_has_tool_call === 0).length,
     };
   });
 

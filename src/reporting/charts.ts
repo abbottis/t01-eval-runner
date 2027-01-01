@@ -353,7 +353,9 @@ export function buildCharts(ds: ResultDataset, opts: { eurPerUsd: number | null 
     const minutesText = (v: number) => `${deNumber(v, 1)} min`;
     const eurText = (v: number) => `${deNumber(v, 4)} €`;
     const fx = opts.eurPerUsd !== null ? `, umgerechnet mit 1 USD = ${deNumber(opts.eurPerUsd, 4)} EUR` : "";
-    const legend = "Gestrichelte Linie = Median, Dreieck = abgebrochen, Quadrat = Infrastrukturfehler";
+    // v0.4.0: Versuche am Aufgabenlimit tragen dasselbe Zeichen wie Abbrüche; die Legende nennt sie nur, wenn es sie gibt
+    const triangle = rows.some((r) => r.limit_reached) ? "abgebrochen oder Limit erreicht" : "abgebrochen";
+    const legend = `Gestrichelte Linie = Median, Dreieck = ${triangle}, Quadrat = Infrastrukturfehler`;
     charts.push({
       name: `ergebnis-${id}`,
       kind: "ergebnis",
@@ -382,7 +384,7 @@ export function buildCharts(ds: ResultDataset, opts: { eurPerUsd: number | null 
       }) : measureSpec({
         rows,
         title: `Dauer je Aufgabe – ${label}`,
-        subtitle: "End-to-End-Zeit des Arbeitsauftrags ohne Bewertung; Dreieck = abgebrochen, Quadrat = Infrastrukturfehler",
+        subtitle: `End-to-End-Zeit des Arbeitsauftrags ohne Bewertung; Dreieck = ${triangle}, Quadrat = Infrastrukturfehler`,
         axisTitle: "Minuten",
         value: minutesValue,
         valueText: minutesText,

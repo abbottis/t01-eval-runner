@@ -35,6 +35,17 @@ export async function trialContext(
     thinking: { mode: "standard" },
     signal: abort.signal,
     lastProxyStop: () => h.proxy.lastStop(opts.trialId),
+    // Wie im Controller (v0.4.0): Stand und letzte Antwort aus dem Kostenbuch
+    limitStatus: () => {
+      const s = h.ledger.trialLimitState(opts.trialId);
+      const total = task.limits.max_minutes * 60_000;
+      return s ? { requests: s.requests, input_tokens: s.input_tokens, output_tokens: s.output_tokens, time: { elapsed_ms: total - (s.deadline_ms - Date.now()), total_ms: total } } : null;
+    },
+    lastResponse: () => {
+      const r = h.ledger.lastResponse(opts.trialId);
+      const bit = (v: number | null) => (v === null ? null : v === 1);
+      return r ? { stage_id: r.stage_id, finish_reason: r.finish_reason, has_content: bit(r.response_has_content), has_tool_call: bit(r.response_has_tool_call), settled: r.status === "settled" } : null;
+    },
   };
   return { ctx, workDir, abort };
 }

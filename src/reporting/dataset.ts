@@ -1,5 +1,6 @@
 import type { TaskEntry, TrialStatus } from "../../contracts/index.ts";
 import { OUTPUT_OVERRUN_REASON } from "../accounting/ledger.ts";
+import { isEvaluated } from "../controller/limit-stop.ts";
 import type { TrialRecord } from "../controller/screen.ts";
 import { limitStopDetail } from "./estimate-comparison.ts";
 import type { ReportData } from "./report.ts";
@@ -27,6 +28,8 @@ export const STATUS_LABELS: Record<TrialStatus, string> = {
   infra_error: "Infrastrukturfehler",
   not_run: "nicht ausgeführt",
 };
+/** Vermerk für einen Versuch, der an einem Aufgabenlimit endete (ab v0.4.0, Konzept 6.3 und 9): regulärer Fehlschlag */
+export const LIMIT_REACHED_LABEL = "Limit erreicht";
 
 export interface ResultRow {
   task_id: string;
@@ -74,6 +77,18 @@ export interface ResultRow {
   limit_detail: string | null;
   /** Antworten mit Output über dem gesendeten max_tokens (Route hält die Grenze nicht ein, ab v0.1.4) */
   output_over_limit: number;
+  /** Aufgabenlimit erreicht (ab v0.4.0): Status bleibt limit_stopped, Vermerk „Limit erreicht“, kein Erfolg */
+  limit_reached: boolean;
+  /** Gültig ausgeführt und bewertet, zählt zur Abdeckung: bestanden, nicht bestanden, Urteil offen oder bewertet am Limit */
+  evaluated: boolean;
+  /** Antworten am Höchstwert je Antwort und davon ohne Text und ohne Werkzeugaufruf (ab v0.4.0, Konzept 7.2) */
+  responses_at_cap: number;
+  responses_without_content: number;
+  /** Funde des Arbeitsordner-Schutzes vor der Bewertung (ab v0.4.0, Konzept 6.4); null = kein Fund */
+  guard_removed: number | null;
+  guard_left: number | null;
+  /** A1: Stufe, an der der Ablauf ohne verwertbaren Inhalt endete (ab v0.4.0); null ohne */
+  stage_stop: string | null;
 }
 
 export interface AreaSummary {
@@ -88,6 +103,8 @@ export interface AreaSummary {
   aborted: number;
   infra_error: number;
   not_run: number;
+  /** Von `aborted`: Versuche am Aufgabenlimit mit Vermerk „Limit erreicht“ (ab v0.4.0) */
+  limit_reached: number;
   /** Kandidatenkosten aller Versuche des Bereichs; null, solange ein Betrag offen ist */
   cost_eur: number | null;
 }
@@ -122,6 +139,7 @@ export function buildDataset(records: TrialRecord[], report: ReportData | null, 
     const critical = judged?.critical ?? sc?.critical ?? [];
     const costUsd = cost?.cost_usd ?? null;
     const status = effectiveStatus(r.status, rv?.human);
+    const limitReached = r.status === "limit_stopped" && r.diagnostics?.limit_reached === true;
     return {
       task_id: r.task_id,
       title: info.title,
@@ -129,7 +147,7 @@ export function buildDataset(records: TrialRecord[], report: ReportData | null, 
       attempt,
       trial_id: r.trial_id,
       status,
-      status_label: STATUS_LABELS[status],
+      status_label: limitReached ? LIMIT_REACHED_LABEL : STATUS_LABELS[status],
       status_automatic: r.status,
       human_decided: Boolean(rv?.human) && (status === "passed" || status === "failed"),
       aborted: r.status === "limit_stopped",
@@ -159,6 +177,13 @@ export function buildDataset(records: TrialRecord[], report: ReportData | null, 
           ? limitStopDetail(cost.limit_stop)
           : null,
       output_over_limit: cost?.output_over_limit ?? 0,
+      limit_reached: limitReached,
+      evaluated: isEvaluated(r),
+      responses_at_cap: cost?.responses_at_cap ?? 0,
+      responses_without_content: cost?.responses_without_content ?? 0,
+      guard_removed: r.diagnostics?.guard?.removed ?? null,
+      guard_left: r.diagnostics?.guard?.left ?? null,
+      stage_stop: r.diagnostics?.stage_stop ? `${r.diagnostics.stage_stop.stage_id ?? "unbekannt"} (${r.diagnostics.stage_stop.cause})` : null,
     };
   });
 
@@ -179,6 +204,7 @@ export function buildDataset(records: TrialRecord[], report: ReportData | null, 
       aborted: count("limit_stopped"),
       infra_error: count("infra_error"),
       not_run: count("not_run"),
+      limit_reached: rs.filter((r) => r.limit_reached).length,
       cost_eur: c.some((v) => v === null) ? null : round(c.reduce<number>((a, b) => a + (b ?? 0), 0), 6),
     };
   });
@@ -218,6 +244,14 @@ const SUMMARY_COLUMNS: Array<[string, (r: ResultRow) => unknown]> = [
   ["output_over_limit", (r) => r.output_over_limit],
   // v0.3.2: `status` ist das geprüfte Ergebnis, wenn eine menschliche Prüfung vorliegt
   ["status_automatic", (r) => r.status_automatic],
+  // v0.4.0: Limit erreicht, Antworten am Höchstwert je Antwort, Schutz der Prüfung
+  ["limit_reached", (r) => r.limit_reached],
+  ["evaluated", (r) => r.evaluated],
+  ["responses_at_cap", (r) => r.responses_at_cap],
+  ["responses_without_content", (r) => r.responses_without_content],
+  ["guard_removed", (r) => r.guard_removed],
+  ["guard_left", (r) => r.guard_left],
+  ["stage_stop", (r) => r.stage_stop],
 ];
 
 function csvCell(v: unknown): string {
